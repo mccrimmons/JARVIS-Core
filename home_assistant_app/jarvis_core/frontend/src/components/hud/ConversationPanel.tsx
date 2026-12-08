@@ -109,7 +109,7 @@ export function ConversationPanel() {
           <option value="local">LOCAL OLLAMA</option>
           <option value="cloud">OPENROUTER</option>
         </select>
-        {provider === 'cloud' && (
+        {provider !== 'local' && (
           <select
             aria-label="OpenRouter model"
             className="hud-select"
