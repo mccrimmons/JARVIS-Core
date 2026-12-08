@@ -15,7 +15,7 @@ from .store import add_message, recent_messages, list_conversations, connect
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.1.0")
+app = FastAPI(title="JARVIS Core", version="0.1.1")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -119,11 +119,11 @@ async def openrouter_models():
         items = []
         for item in raw_models:
             pricing = item.get("pricing") or {}
-            is_free = str(pricing.get("prompt", "")) == "0" and str(pricing.get("completion", "")) == "0"
+            is_free = float(pricing.get("prompt", 1) or 0) == 0 and float(pricing.get("completion", 1) or 0) == 0
             if is_free:
                 items.append({"id": item.get("id", ""), "name": item.get("name") or item.get("id"), "free": True})
         items.sort(key=lambda item: item["name"].lower())
-        if configured_model and configured_model not in {item["id"] for item in items}:
+        if configured_model and configured_model != "openrouter/free" and configured_model not in {item["id"] for item in items}:
             items.insert(0, {"id": configured_model, "name": f"{configured_model} (configured)", "free": False})
         items.insert(0, {"id": "openrouter/free", "name": "Auto-select free model", "free": True})
         return {"configured": True, "items": items}
