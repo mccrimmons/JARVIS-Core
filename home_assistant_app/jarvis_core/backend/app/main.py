@@ -1,4 +1,4 @@
-import json, logging, uuid, os
+import json, logging, uuid, os, httpx
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -26,6 +26,7 @@ class ChatPrompt(BaseModel):
     conversation_id: str = Field(default="default", min_length=1, max_length=100)
     provider: Literal["auto", "local", "cloud"] = "auto"
     local_model: str | None = None
+    cloud_model: str | None = None
 
 def event(kind, payload, source="live"):
     return {"type": kind, "timestamp": int(datetime.now(timezone.utc).timestamp()*1000),
@@ -64,7 +65,7 @@ async def process_chat(req):
     await broadcast(event("timeline.log", {"domainId":"core","title":"Request routed",
         "detail":f"{provider.upper()} provider selected. Provider histories are isolated."}))
     try:
-        answer, model = await (openrouter_chat(messages) if provider == "cloud"
+        answer, model = await (openrouter_chat(messages, req.cloud_model) if provider == "cloud"
                                else ollama_chat(messages, req.local_model))
     except ProviderError as exc:
         await broadcast(event("timeline.log", {"domainId":"core","title":"Provider unavailable","detail":str(exc)}))
@@ -98,6 +99,38 @@ async def health():
                       "available_models":models}},
         "home_assistant":{"connected":False,
           "note":"Not connected in Core v1. HA access is deliberately deferred until a read-only boundary is designed."}}
+
+@app.get("/api/openrouter/models")
+async def openrouter_models():
+    options = get_options()
+    key = str(options.get("openrouter_api_key", "")).strip()
+    configured_model = str(options.get("openrouter_model", "")).strip()
+    if not key:
+        return {"configured": False, "items": []}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
+            response = await client.get(
+                "https://openrouter.ai/api/v1/models",
+                headers={"Authorization": f"Bearer {key}", "HTTP-Referer": "http://homeassistant.local",
+                         "X-Title": "JARVIS Home Assistant"},
+            )
+            response.raise_for_status()
+            raw_models = response.json().get("data", [])
+        items = []
+        for item in raw_models:
+            pricing = item.get("pricing") or {}
+            is_free = str(pricing.get("prompt", "")) == "0" and str(pricing.get("completion", "")) == "0"
+            if is_free:
+                items.append({"id": item.get("id", ""), "name": item.get("name") or item.get("id"), "free": True})
+        items.sort(key=lambda item: item["name"].lower())
+        if configured_model and configured_model not in {item["id"] for item in items}:
+            items.insert(0, {"id": configured_model, "name": f"{configured_model} (configured)", "free": False})
+        items.insert(0, {"id": "openrouter/free", "name": "Auto-select free model", "free": True})
+        return {"configured": True, "items": items}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"OpenRouter model list returned HTTP {exc.response.status_code}.")
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not retrieve OpenRouter models: {exc}")
 
 @app.get("/api/history")
 async def history(conversation_id: str = "default"):
@@ -138,7 +171,7 @@ async def neural_socket(ws: WebSocket):
                 try:
                     await process_chat(ChatPrompt(content=str(data.get("content","")),
                         conversation_id=str(data.get("conversation_id","default")),
-                        provider=data.get("provider","auto"), local_model=data.get("model")))
+                        provider=data.get("provider","auto"), local_model=data.get("model"), cloud_model=data.get("cloud_model")))
                 except HTTPException as exc:
                     await ws.send_json(event("chat.message", {"id":str(uuid.uuid4()),
                         "role":"assistant","content":f"JARVIS could not complete that request: {exc.detail}"}))
