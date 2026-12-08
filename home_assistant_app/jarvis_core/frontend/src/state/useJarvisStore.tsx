@@ -370,7 +370,7 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
 
 interface JarvisContextValue {
   state: JarvisState;
-  sendMessage: (content: string, provider?: 'auto' | 'local' | 'cloud') => void;
+  sendMessage: (content: string, provider?: 'auto' | 'local' | 'cloud', cloudModel?: string) => void;
   triggerScenario: (scenarioId: string) => void;
   pingDomain: (domainId: DomainId) => void;
   selectDomain: (domainId: DomainId | null) => void;
@@ -468,7 +468,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [state.autoSimulation, state.backend.mode]);
 
   const sendMessage = useCallback(
-    (content: string, provider: 'auto' | 'local' | 'cloud' = 'auto') => {
+    (content: string, provider: 'auto' | 'local' | 'cloud' = 'auto', cloudModel?: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
 
@@ -489,6 +489,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           type: 'chat.prompt',
           content: trimmed,
           model: state.ollama.selectedModel,
+          cloud_model: cloudModel,
           provider,
           conversation_id: 'default',
         });
