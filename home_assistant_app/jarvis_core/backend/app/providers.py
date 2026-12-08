@@ -34,10 +34,10 @@ async def ollama_chat(messages, model=None):
     except (KeyError, ValueError) as exc:
         raise ProviderError("Ollama returned an unexpected response.") from exc
 
-async def openrouter_chat(messages):
+async def openrouter_chat(messages, selected_model=None):
     options = get_options()
     key = str(options.get("openrouter_api_key", "")).strip()
-    model = str(options.get("openrouter_model", "")).strip()
+    model = str(selected_model or options.get("openrouter_model", "")).strip()
     if not key:
         raise ProviderError("OpenRouter is not configured. Add your API key in the JARVIS app options.")
     headers = {
