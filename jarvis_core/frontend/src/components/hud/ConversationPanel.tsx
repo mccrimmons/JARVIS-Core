@@ -1,0 +1,111 @@
+import { FormEvent, useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, Send, Volume2, VolumeX } from 'lucide-react';
+import { useJarvisStore } from '../../state/useJarvisStore';
+import { HudPanel } from './HudPanel';
+
+export function ConversationPanel() {
+  const { state, sendMessage, toggleMic, toggleTts } = useJarvisStore();
+  const { messages, voice, backend } = state;
+  const [input, setInput] = useState('');
+  const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
+  const feedRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (feedRef.current) {
+      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    }
+  }, [messages.length]);
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!input.trim()) return;
+    sendMessage(input, provider);
+    setInput('');
+  };
+
+  return (
+    <HudPanel
+      title="Conversation & Voice"
+      subtitle="Local Assistant Channel"
+      badge={backend.mode}
+      className="panel-conversation"
+      headerRight={
+        <div className="voice-controls-inline">
+          <span className="voice-state-chip">
+            {voice.backendReady
+              ? `Voice: ${voice.pipelineState}`
+              : voice.micActive
+                ? 'MIC SIMULATED'
+                : 'VOICE STANDBY'}
+          </span>
+          <button
+            type="button"
+            className={`hud-icon-btn ${voice.micActive ? 'is-armed' : ''}`}
+            onClick={toggleMic}
+            title="Voice input control (Whisper STT integration pending)"
+            aria-label="Toggle microphone"
+          >
+            {voice.micActive ? <Mic size={14} /> : <MicOff size={14} />}
+          </button>
+          <button
+            type="button"
+            className={`hud-icon-btn ${voice.ttsEnabled ? 'is-armed' : ''}`}
+            onClick={toggleTts}
+            title="Voice output control (Piper TTS integration pending)"
+            aria-label="Toggle voice output"
+          >
+            {voice.ttsEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+          </button>
+        </div>
+      }
+    >
+      <div ref={feedRef} className="chat-feed">
+        {messages.map((msg) => (
+          <div key={msg.id} className={`chat-bubble chat-role-${msg.role}`}>
+            <div className="chat-bubble-meta">
+              <span>
+                {msg.role === 'user'
+                  ? 'OPERATOR'
+                  : msg.role === 'assistant'
+                    ? 'J.A.R.V.I.S.'
+                    : 'SYSTEM'}
+              </span>
+              <span>
+                {msg.source === 'live' ? 'LIVE' : 'SIMULATED'} ·{' '}
+                {new Date(msg.timestamp).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </div>
+            <p className="chat-bubble-text">{msg.content}</p>
+          </div>
+        ))}
+      </div>
+
+      <form className="chat-input-row" onSubmit={handleSubmit}>
+        <select
+          aria-label="JARVIS AI provider"
+          className="hud-select"
+          value={provider}
+          onChange={(e) => setProvider(e.target.value as 'auto' | 'local' | 'cloud')}
+        >
+          <option value="auto">AUTO ROUTING</option>
+          <option value="local">LOCAL OLLAMA</option>
+          <option value="cloud">OPENROUTER</option>
+        </select>
+        <input
+          type="text"
+          className="chat-input"
+          placeholder="Message JARVIS..."
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <button type="submit" className="chat-send-btn" disabled={!input.trim()}>
+          <Send size={14} />
+          <span>Transmit</span>
+        </button>
+      </form>
+    </HudPanel>
+  );
+}

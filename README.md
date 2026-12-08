@@ -29,16 +29,24 @@ An open-source, self-hosted AI assistant prototype for Home Assistant, combining
 - No Home Assistant token or entity-control permission is requested by this release.
 - The Ingress interface relies on Home Assistant authentication. Keep Home Assistant itself secured and updated.
 
-## Install on Home Assistant OS
+## Install from the Home Assistant Add-on Store
 
-1. Copy `home_assistant_app/jarvis_core` into the Home Assistant `/local_apps` directory.
-2. In Home Assistant, open **Settings → Apps**, open the menu and select **Check for updates**.
-3. Find **JARVIS Core** under Local apps and install it.
-4. Configure Ollama and OpenRouter in the app configuration.
-5. Open JARVIS through its Home Assistant sidebar panel.
+1. In Home Assistant, open **Settings → Apps**.
+2. Open the app-store menu and choose **Repositories**.
+3. Add this repository URL:
 
-See [the app README](home_assistant_app/jarvis_core/README.md) and [deployment notes](DEPLOYMENT-NOTES.md).
+   `https://github.com/mccrimmons/JARVIS-Core`
 
+4. Wait for Home Assistant to refresh the repository list.
+5. Find **JARVIS Core**, open it and select **Install**.
+6. Open the app configuration and enter your Ollama URL/model and, if required, your OpenRouter API key/model.
+7. Start JARVIS and open its sidebar panel.
+
+The repository now includes a root-level `jarvis_core` add-on directory so Home Assistant can discover it. The original `home_assistant_app/jarvis_core` package remains in place for the existing local-app workflow.
+
+> **Important:** This is still an experimental early release. Test on a non-critical Home Assistant installation first. JARVIS does not currently have Home Assistant entity access or device-control tools.
+
+See [the app README](jarvis_core/README.md), [deployment notes](DEPLOYMENT-NOTES.md) and [security notes](SECURITY.md).
 ## Development
 
 Requirements: Python 3.12+ and Node.js 22+.
@@ -76,3 +84,4 @@ Issues and pull requests are welcome. Please avoid including credentials, person
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
