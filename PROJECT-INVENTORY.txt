@@ -1,0 +1,41 @@
+JARVIS PROJECT REVIEW
+Generated: 12/08/2026 22:19:04
+Project: D:\Projects\Jarvis
+
+FILE COUNT: 30
+
+GIT STATUS:
+fatal: not a git repository (or any of the parent directories): .git
+
+
+FILES INCLUDED:
+D:\Projects\Jarvis\README.md
+D:\Projects\Jarvis\backend\README.md
+D:\Projects\Jarvis\frontend\index.html
+D:\Projects\Jarvis\frontend\package-lock.json
+D:\Projects\Jarvis\frontend\package.json
+D:\Projects\Jarvis\frontend\tsconfig.json
+D:\Projects\Jarvis\frontend\vite.config.ts
+D:\Projects\Jarvis\frontend\src\App.tsx
+D:\Projects\Jarvis\frontend\src\main.tsx
+D:\Projects\Jarvis\frontend\src\vite-env.d.ts
+D:\Projects\Jarvis\frontend\src\components\hud\ActivityTimelinePanel.tsx
+D:\Projects\Jarvis\frontend\src\components\hud\ConversationPanel.tsx
+D:\Projects\Jarvis\frontend\src\components\hud\DomainHealthPanel.tsx
+D:\Projects\Jarvis\frontend\src\components\hud\HudPanel.tsx
+D:\Projects\Jarvis\frontend\src\components\hud\NeuralSequencePanel.tsx
+D:\Projects\Jarvis\frontend\src\components\hud\TopStatusBar.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\CoreHub.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\DomainCluster.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\glowTexture.ts
+D:\Projects\Jarvis\frontend\src\components\neural\NeuralPathways.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\NeuralSphereScene.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\OrbitalRings.tsx
+D:\Projects\Jarvis\frontend\src\components\neural\ParticleField.tsx
+D:\Projects\Jarvis\frontend\src\config\domains.ts
+D:\Projects\Jarvis\frontend\src\services\activityEngine.ts
+D:\Projects\Jarvis\frontend\src\services\simulationDriver.ts
+D:\Projects\Jarvis\frontend\src\services\wsClient.ts
+D:\Projects\Jarvis\frontend\src\state\useJarvisStore.tsx
+D:\Projects\Jarvis\frontend\src\styles\hud.css
+D:\Projects\Jarvis\frontend\src\types\neural.ts

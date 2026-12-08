@@ -65,6 +65,10 @@ npm run dev
 
 The Vite development server proxies API and WebSocket requests to the backend. Keep provider keys in environment variables or the local Home Assistant app options. Never place secrets in Vite `VITE_` variables because those are bundled into browser assets.
 
+## Configuration
+
+See `.env.example` for the supported local-development environment variables. In the Home Assistant app, configure providers through the app options UI.
+
 ## Contributing
 
 Issues and pull requests are welcome. Please avoid including credentials, personal Home Assistant data, logs containing tokens, or private household information in public reports.
