@@ -8,6 +8,21 @@ export function ConversationPanel() {
   const { messages, voice, backend } = state;
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
+  const [cloudModels, setCloudModels] = useState<Array<{ id: string; name: string; free: boolean }>>([]);
+  const [cloudModel, setCloudModel] = useState('');
+  const [cloudModelsStatus, setCloudModelsStatus] = useState('Loading cloud models...');
+
+  useEffect(() => {
+    const url = new URL('./api/openrouter/models', document.baseURI);
+    fetch(url)
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error('OpenRouter model list unavailable')))
+      .then((result: { configured: boolean; items: Array<{ id: string; name: string; free: boolean }> }) => {
+        setCloudModels(result.items ?? []);
+        setCloudModel((current) => current || result.items?.[0]?.id || '');
+        setCloudModelsStatus(result.configured ? 'OpenRouter models loaded' : 'OpenRouter API key not configured');
+      })
+      .catch(() => setCloudModelsStatus('Could not load OpenRouter models'));
+  }, []);
   const feedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -19,7 +34,7 @@ export function ConversationPanel() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
-    sendMessage(input, provider);
+    sendMessage(input, provider, cloudModel || undefined);
     setInput('');
   };
 
@@ -94,6 +109,20 @@ export function ConversationPanel() {
           <option value="local">LOCAL OLLAMA</option>
           <option value="cloud">OPENROUTER</option>
         </select>
+        {provider === 'cloud' && (
+          <select
+            aria-label="OpenRouter model"
+            className="hud-select"
+            value={cloudModel}
+            onChange={(e) => setCloudModel(e.target.value)}
+            disabled={cloudModels.length === 0}
+            title={cloudModelsStatus}
+          >
+            {cloudModels.length === 0 ? <option value="">{cloudModelsStatus}</option> : cloudModels.map((model) => (
+              <option key={model.id} value={model.id}>{model.name}{model.free ? ' · FREE' : ''}</option>
+            ))}
+          </select>
+        )}
         <input
           type="text"
           className="chat-input"
