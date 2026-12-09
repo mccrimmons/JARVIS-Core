@@ -124,15 +124,16 @@ async def propose_action(domain, service, entity_id, service_data=None):
             raise HomeAssistantError("That HVAC mode is not supported.")
     if set(data) - allowed_fields:
         raise HomeAssistantError("The requested service data contains unsupported fields.")
-    known = {row.get("entity_id") for row in await states()}
-    if entity_id not in known:
+    current_states = {row.get("entity_id"): row for row in await states()}
+    current = current_states.get(entity_id)
+    if not current:
         raise HomeAssistantError("That Home Assistant entity does not exist.")
     data["entity_id"] = entity_id
     pending_id = str(uuid.uuid4())
     needs_confirmation = domain in CONSEQUENTIAL or (domain == "light" and service == "turn_off")
     item = {
         "id": pending_id, "domain": domain, "service": service,
-        "entity_id": entity_id, "service_data": data,
+        "entity_id": entity_id, "name": (current.get("attributes") or {}).get("friendly_name", entity_id), "service_data": data,
         "requires_confirmation": needs_confirmation,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
