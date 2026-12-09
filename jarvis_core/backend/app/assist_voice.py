@@ -2,7 +2,6 @@
 import json
 import os
 import uuid
-from urllib.parse import urljoin
 
 import httpx
 import websockets
@@ -122,7 +121,7 @@ async def speak(text: str) -> tuple[bytes, str]:
             raise AssistVoiceError("Assist pipeline did not return speech audio.")
         url = output["url"]
         if url.startswith("/"):
-            url = "http://supervisor" + url
+            url = "http://supervisor/core" + url
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(url, params={"token": output["token"]})
             response.raise_for_status()
