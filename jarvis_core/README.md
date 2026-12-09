@@ -26,7 +26,7 @@ The backend verifies the entity state after a service call and reports whether i
 
 ## Voice
 
-The microphone and speaker controls remain present in the current UI, but the full Assist pipeline voice transport is not yet enabled in this build. Configure Whisper and Piper in Home Assistant Assist before enabling voice in a later release.
+The microphone button captures browser audio and sends 16 kHz mono PCM to the preferred Home Assistant Assist pipeline for speech recognition. Assistant replies can be spoken using the pipeline's configured text-to-speech engine. Configure Whisper as the STT provider and Piper as the TTS provider in Home Assistant Assist before using voice. Browser microphone permission is required; use the Home Assistant Ingress panel over HTTPS.
 
 ## Persistent data
 
