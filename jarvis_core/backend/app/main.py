@@ -320,7 +320,11 @@ async def ha_action(req: HAAction):
 async def ha_confirm(req: HAConfirmation):
     try:
         result = await ha.confirm_action(req.action_id, req.approved)
+        detail = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
+        message_id = str(uuid.uuid4())
+        add_message("default", "assistant", detail, "home_assistant", message_id)
         await broadcast(event("ha.action_result", result))
+        await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":detail}))
         return result
     except ha.HomeAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -398,7 +402,9 @@ async def neural_socket(ws: WebSocket):
                     result = await ha.confirm_action(str(data.get("action_id", "")), bool(data.get("approved")))
                     await broadcast(event("ha.action_result", result))
                     summary = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
-                    await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":summary}))
+                    message_id = str(uuid.uuid4())
+                    add_message("default", "assistant", summary, "home_assistant", message_id)
+                    await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":summary}))
                 except ha.HomeAssistantError as exc:
                     await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":f"Action failed: {exc}"}))
             if data.get("type") == "chat.prompt":
