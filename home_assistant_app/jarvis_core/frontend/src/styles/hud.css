@@ -948,15 +948,37 @@ body,
 }
 
 .chat-input-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(105px, auto) minmax(0, 1fr) auto;
   gap: 8px;
   padding-top: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.chat-input-row > .hud-select {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+
+.chat-input-row.is-cloud {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.chat-input-row.is-cloud .chat-input {
+  grid-column: 1 / 2;
+}
+
+.chat-input-row.is-cloud .chat-send-btn {
+  grid-column: 2 / 3;
 }
 
 .chat-input {
-  flex: 1;
+  width: 100%;
+  flex: 1 1 auto;
   min-width: 0;
-  background: rgba(3, 9, 23, 0.88);
+  background: rgba(3, 9, 23, 0.96);
   color: var(--text-primary);
   border: 1px solid var(--border-cyan);
   border-radius: 4px;
