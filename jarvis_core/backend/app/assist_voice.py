@@ -1,0 +1,128 @@
+"""Home Assistant Assist pipeline transport for Whisper STT and Piper TTS."""
+import json
+import os
+import uuid
+from urllib.parse import urljoin
+
+import httpx
+import websockets
+
+
+class AssistVoiceError(RuntimeError):
+    pass
+
+
+def _ws_url():
+    base = os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket")
+    return base
+
+
+def _token():
+    token = os.getenv("SUPERVISOR_TOKEN", "")
+    if not token:
+        raise AssistVoiceError("Home Assistant API access is not enabled for this app.")
+    return token
+
+
+async def _connect():
+    ws = await websockets.connect(_ws_url(), max_size=20 * 1024 * 1024)
+    greeting = json.loads(await ws.recv())
+    if greeting.get("type") != "auth_required":
+        await ws.close()
+        raise AssistVoiceError("Unexpected Home Assistant WebSocket handshake.")
+    await ws.send(json.dumps({"type": "auth", "access_token": _token()}))
+    auth = json.loads(await ws.recv())
+    if auth.get("type") != "auth_ok":
+        await ws.close()
+        raise AssistVoiceError("Home Assistant WebSocket authentication failed.")
+    return ws
+
+
+async def _command(ws, command):
+    command_id = int(uuid.uuid4().int % 2_000_000_000) + 1
+    command["id"] = command_id
+    await ws.send(json.dumps(command))
+    response = json.loads(await ws.recv())
+    if not response.get("success"):
+        raise AssistVoiceError(response.get("error", {}).get("message", "Home Assistant rejected Assist command."))
+    return command_id
+
+
+async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
+    if not pcm or len(pcm) < 1600:
+        raise AssistVoiceError("No usable microphone audio was received.")
+    if len(pcm) > 12 * 1024 * 1024:
+        raise AssistVoiceError("Recording is too long. Please try a shorter message.")
+    ws = await _connect()
+    try:
+        run_id = await _command(ws, {
+            "type": "assist_pipeline/run", "start_stage": "stt", "end_stage": "stt",
+            "input": {"sample_rate": sample_rate}, "timeout": 90,
+        })
+        handler = None
+        transcript = ""
+        while True:
+            message = await ws.recv()
+            if isinstance(message, bytes):
+                continue
+            item = json.loads(message)
+            if item.get("id") != run_id:
+                continue
+            if item.get("type") == "event":
+                data = item.get("event", {}).get("data", {})
+                kind = item.get("event", {}).get("type")
+                if kind == "run-start":
+                    handler = data.get("runner_data", {}).get("stt_binary_handler_id")
+                    if handler is None:
+                        raise AssistVoiceError("Assist pipeline did not provide an audio handler.")
+                    for offset in range(0, len(pcm), 32000):
+                        await ws.send(bytes([handler]) + pcm[offset:offset + 32000])
+                    await ws.send(bytes([handler]))
+                elif kind == "stt-end":
+                    transcript = (data.get("stt_output") or {}).get("text", "").strip()
+                elif kind == "error":
+                    raise AssistVoiceError(data.get("message", "Speech recognition failed."))
+                elif kind == "run-end":
+                    break
+        if not transcript:
+            raise AssistVoiceError("Whisper did not recognise any speech.")
+        return transcript
+    finally:
+        await ws.close()
+
+
+async def speak(text: str) -> tuple[bytes, str]:
+    ws = await _connect()
+    try:
+        run_id = await _command(ws, {
+            "type": "assist_pipeline/run", "start_stage": "tts", "end_stage": "tts",
+            "input": {"text": text[:4000]}, "timeout": 90,
+        })
+        output = None
+        while True:
+            message = await ws.recv()
+            if isinstance(message, bytes):
+                continue
+            item = json.loads(message)
+            if item.get("id") != run_id:
+                continue
+            if item.get("type") == "event":
+                kind = item.get("event", {}).get("type")
+                data = item.get("event", {}).get("data", {})
+                if kind == "tts-end":
+                    output = data.get("tts_output") or {}
+                elif kind == "error":
+                    raise AssistVoiceError(data.get("message", "Text-to-speech failed."))
+                elif kind == "run-end":
+                    break
+        if not output or not output.get("url") or not output.get("token"):
+            raise AssistVoiceError("Assist pipeline did not return speech audio.")
+        url = output["url"]
+        if url.startswith("/"):
+            url = "http://supervisor" + url
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(url, params={"token": output["token"]})
+            response.raise_for_status()
+            return response.content, output.get("mime_type", "audio/ogg")
+    finally:
+        await ws.close()
