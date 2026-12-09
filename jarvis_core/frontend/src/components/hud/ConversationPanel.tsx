@@ -4,7 +4,7 @@ import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
 export function ConversationPanel() {
-  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction } = useJarvisStore();
+  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction, setVoicePipelineState } = useJarvisStore();
   const { messages, voice, backend } = state;
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
@@ -26,6 +26,7 @@ export function ConversationPanel() {
   const feedRef = useRef<HTMLDivElement>(null);
 
   const lastSpokenId = useRef<string | null>(null);
+  const speechAudio = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     if (!voice.micActive) return;
@@ -45,6 +46,7 @@ export function ConversationPanel() {
         source.connect(processor);
         processor.connect(context.destination);
       } catch (error) {
+        setVoicePipelineState('idle');
         sendMessage('Microphone unavailable: ' + (error instanceof Error ? error.message : 'permission denied'));
       }
     };
@@ -56,6 +58,7 @@ export function ConversationPanel() {
       const rate = context?.sampleRate ?? 48000;
       if (context) void context.close();
       if (chunks.length) {
+        setVoicePipelineState('processing');
         const input = chunks.flatMap((chunk) => Array.from(chunk));
         const ratio = rate / 16000;
         const pcm = new Int16Array(Math.floor(input.length / ratio));
@@ -67,28 +70,31 @@ export function ConversationPanel() {
         fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer as ArrayBuffer })
           .then((response) => response.ok ? response.json() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech recognition failed'))))
           .then((result: { text: string }) => sendMessage(result.text, provider, cloudModel || undefined))
-          .catch((error) => sendMessage('Voice input failed: ' + (error instanceof Error ? error.message : 'unknown error')));
+          .catch((error) => sendMessage('Voice input failed: ' + (error instanceof Error ? error.message : 'unknown error')))
+          .finally(() => setVoicePipelineState('idle'));
       }
     };
   }, [voice.micActive]);
 
   useEffect(() => {
     const latest = [...messages].reverse().find((message) => message.role === 'assistant');
+    if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; return; }
     if (!latest) return;
     if (lastSpokenId.current === null) { lastSpokenId.current = latest.id; return; }
     if (latest.id === lastSpokenId.current) return;
     lastSpokenId.current = latest.id;
-    if (!voice.ttsEnabled) return;
     const url = new URL('./api/voice/speak', document.baseURI);
     fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: latest.content }) })
       .then((response) => response.ok ? response.blob() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech output failed'))))
       .then((blob) => {
         const audioUrl = URL.createObjectURL(blob);
         const audio = new Audio(audioUrl);
-        audio.onended = () => URL.revokeObjectURL(audioUrl);
+        speechAudio.current = audio;
+        setVoicePipelineState('speaking');
+        audio.onended = () => { URL.revokeObjectURL(audioUrl); speechAudio.current = null; setVoicePipelineState('idle'); };
         return audio.play();
       })
-      .catch((error) => console.error('JARVIS speech output failed:', error));
+      .catch((error) => { setVoicePipelineState('idle'); console.error('JARVIS speech output failed:', error); });
   }, [messages.length, voice.ttsEnabled]);
 
 
