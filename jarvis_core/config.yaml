@@ -1,5 +1,5 @@
 name: "JARVIS Core"
-version: "0.1.7"
+version: "0.1.8"
 slug: "jarvis_core"
 description: "JARVIS coordinator, dual AI provider routing, and persistent conversation memory."
 arch:
