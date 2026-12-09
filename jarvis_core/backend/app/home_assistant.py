@@ -149,11 +149,25 @@ async def execute_action(item):
     rows = await states()
     targets = {row["entity_id"]: row for row in rows if row.get("entity_id") == item["entity_id"]}
     result = targets.get(item["entity_id"])
+    attrs = result.get("attributes", {}) if result else {}
+    verified = False
+    if result:
+        if service == "turn_on" and domain in {"light", "switch", "climate"}:
+            verified = result.get("state") == "on" or (domain == "climate" and result.get("state") not in {"off", "unavailable", "unknown"})
+        elif service == "turn_off":
+            verified = result.get("state") == "off"
+        elif service == "toggle":
+            verified = result.get("state") in {"on", "off"}
+        elif service == "set_temperature":
+            verified = abs(float(attrs.get("temperature", -999)) - float(item["service_data"]["temperature"])) < 0.2
+        elif service == "set_hvac_mode":
+            verified = attrs.get("hvac_mode") == item["service_data"]["hvac_mode"]
     return {
-        "status": "executed" if result else "submitted_unverified",
+        "status": "executed" if verified else "submitted_unverified",
+        "verified": verified,
         "entity_id": item["entity_id"],
         "state": result.get("state") if result else None,
-        "attributes": result.get("attributes", {}) if result else {},
+        "attributes": attrs,
     }
 
 
