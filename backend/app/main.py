@@ -3,9 +3,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -13,6 +13,7 @@ from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
 from .store import add_message, recent_messages, list_conversations, connect
 from . import home_assistant as ha
+from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
@@ -118,7 +119,7 @@ async def process_chat(req):
     try:
         entities_for_action = await ha.get_context()
         command = req.content.strip().lower()
-        action_match = re.match(r"^(?:please\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(.+?)(?:\s+to\s+(\\d+(?:\.\\d+)?))?(?:\s+degrees?)?$", command)
+        action_match = re.match(r"^(?:please\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
         if action_match:
             verb, target, number = action_match.groups()
             candidates = [item for item in entities_for_action
@@ -166,7 +167,7 @@ async def process_chat(req):
         snapshot = json.dumps(entities, ensure_ascii=False)
         messages.append({"role": "system", "content": (
             "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
-            "\\nUse this data to answer questions about rooms, devices and current states. "
+            "\nUse this data to answer questions about rooms, devices and current states. "
             "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
         )})
     except ha.HomeAssistantError as exc:
@@ -257,6 +258,29 @@ async def ha_health():
         return {"connected": True, "entity_count": len(entities), "allowed_domains": sorted(ha.ALLOWED)}
     except ha.HomeAssistantError as exc:
         return {"connected": False, "note": str(exc)}
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request):
+    try:
+        pcm = await request.body()
+        transcript = await assist_voice.transcribe(pcm, int(request.query_params.get("sample_rate", "16000")))
+        return {"text": transcript}
+    except (assist_voice.AssistVoiceError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(request: Request):
+    try:
+        body = await request.json()
+        text_to_speak = str(body.get("text", "")).strip()
+        if not text_to_speak:
+            raise HTTPException(status_code=400, detail="Speech text is required.")
+        audio, mime_type = await assist_voice.speak(text_to_speak)
+        return Response(content=audio, media_type=mime_type, headers={"Cache-Control": "no-store"})
+    except assist_voice.AssistVoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/ha/entities")
