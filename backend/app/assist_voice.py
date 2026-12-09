@@ -2,7 +2,6 @@
 import json
 import os
 import uuid
-from urllib.parse import urljoin
 
 import httpx
 import websockets
@@ -75,6 +74,9 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
                     handler = data.get("runner_data", {}).get("stt_binary_handler_id")
                     if handler is None:
                         raise AssistVoiceError("Assist pipeline did not provide an audio handler.")
+                elif kind == "stt-start":
+                    if handler is None:
+                        raise AssistVoiceError("Assist pipeline did not initialise speech recognition.")
                     for offset in range(0, len(pcm), 32000):
                         await ws.send(bytes([handler]) + pcm[offset:offset + 32000])
                     await ws.send(bytes([handler]))
@@ -119,7 +121,7 @@ async def speak(text: str) -> tuple[bytes, str]:
             raise AssistVoiceError("Assist pipeline did not return speech audio.")
         url = output["url"]
         if url.startswith("/"):
-            url = "http://supervisor" + url
+            url = "http://supervisor/core" + url
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(url, params={"token": output["token"]})
             response.raise_for_status()
