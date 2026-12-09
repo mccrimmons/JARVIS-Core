@@ -32,4 +32,10 @@ def get_options():
     for env, key in env_map.items():
         if os.getenv(env):
             data[key] = os.environ[env]
+
+    # Normalise provider settings once so routing, health checks and requests
+    # all use the same clean values from Supervisor options or environment.
+    for key in ("openrouter_api_key", "openrouter_model", "ollama_base_url", "ollama_model"):
+        data[key] = str(data.get(key) or "").strip()
+    data["ollama_base_url"] = data["ollama_base_url"].rstrip("/")
     return data
