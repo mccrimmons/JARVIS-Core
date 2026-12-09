@@ -6,6 +6,7 @@ groups = [
     ("backend/app/store.py", "jarvis_core/backend/app/store.py", "home_assistant_app/jarvis_core/backend/app/store.py"),
     ("backend/app/home_assistant.py", "jarvis_core/backend/app/home_assistant.py", "home_assistant_app/jarvis_core/backend/app/home_assistant.py"),
     ("backend/app/main.py", "jarvis_core/backend/app/main.py", "home_assistant_app/jarvis_core/backend/app/main.py"),
+    ("backend/app/assist_voice.py", "jarvis_core/backend/app/assist_voice.py", "home_assistant_app/jarvis_core/backend/app/assist_voice.py"),
     ("jarvis_core/README.md", "home_assistant_app/jarvis_core/README.md"),
 ]
 for group in groups:
