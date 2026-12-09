@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 import httpx
+import websockets
 
 ALLOWED = {
     "light": {"turn_on", "turn_off", "toggle"},
@@ -45,12 +46,41 @@ async def request(method, path, **kwargs):
         raise HomeAssistantError(f"Home Assistant connection failed: {exc}") from exc
 
 
+async def registry_data():
+    token = _token()
+    ws = await websockets.connect(os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket"))
+    try:
+        greeting = json.loads(await ws.recv())
+        if greeting.get("type") != "auth_required":
+            raise HomeAssistantError("Unexpected Home Assistant WebSocket handshake.")
+        await ws.send(json.dumps({"type": "auth", "access_token": token}))
+        auth = json.loads(await ws.recv())
+        if auth.get("type") != "auth_ok":
+            raise HomeAssistantError("Home Assistant WebSocket authentication failed.")
+        output = {}
+        for index, command in enumerate(("config/entity_registry/list", "config/device_registry/list", "config/area_registry/list"), start=10):
+            await ws.send(json.dumps({"id": index, "type": command}))
+            response = json.loads(await ws.recv())
+            if not response.get("success"):
+                raise HomeAssistantError("Could not retrieve Home Assistant room and device registry.")
+            output[command] = response.get("result", [])
+        return output
+    except (OSError, websockets.WebSocketException) as exc:
+        raise HomeAssistantError("Could not connect to Home Assistant registry WebSocket.") from exc
+    finally:
+        await ws.close()
+
+
 async def states():
     return await request("GET", "states")
 
 
 async def get_context():
     rows = await states()
+    registry = await registry_data()
+    entity_registry = {item.get("entity_id"): item for item in registry["config/entity_registry/list"]}
+    devices = {item.get("id"): item for item in registry["config/device_registry/list"]}
+    areas = {item.get("area_id"): item.get("name") for item in registry["config/area_registry/list"]}
     entities = []
     for row in rows:
         entity_id = row.get("entity_id", "")
@@ -58,12 +88,16 @@ async def get_context():
         if domain not in {"light", "switch", "scene", "climate", "sensor", "binary_sensor", "fan", "cover", "media_player"}:
             continue
         attrs = row.get("attributes") or {}
+        registered = entity_registry.get(entity_id, {})
+        device = devices.get(registered.get("device_id"), {})
+        area_id = registered.get("area_id") or device.get("area_id")
         entities.append({
             "entity_id": entity_id,
             "name": attrs.get("friendly_name", entity_id),
             "domain": domain,
             "state": row.get("state"),
-            "area_id": attrs.get("area_id"),
+            "area_id": area_id,
+            "area": areas.get(area_id),
             "unit": attrs.get("unit_of_measurement"),
             "temperature": attrs.get("current_temperature"),
             "target_temperature": attrs.get("temperature"),
