@@ -25,7 +25,7 @@ export function ConversationPanel() {
   }, []);
   const feedRef = useRef<HTMLDivElement>(null);
 
-  const lastSpokenId = useRef<string | null>(null);
+  const lastSpokenId = useRef<string | null>([...messages].reverse().find((message) => message.role === 'assistant')?.id ?? null);
   const speechAudio = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -79,7 +79,6 @@ export function ConversationPanel() {
   useEffect(() => {
     const latest = [...messages].reverse().find((message) => message.role === 'assistant');
     if (!latest) return;
-    if (lastSpokenId.current === null) { lastSpokenId.current = latest.id; return; }
     if (latest.id === lastSpokenId.current) {
       if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; }
       return;
