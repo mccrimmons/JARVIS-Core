@@ -12,10 +12,11 @@ from pydantic import BaseModel, Field
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
 from .store import add_message, recent_messages, list_conversations, connect
+from . import home_assistant as ha
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.1.2")
+app = FastAPI(title="JARVIS Core", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -113,7 +114,18 @@ async def process_chat(req):
     add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
     history = recent_messages(cid, limit=history_limit)
     system_prompt = str(options.get("system_prompt", "")).strip()
-    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + history
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+    try:
+        entities = await ha.get_context()
+        snapshot = json.dumps(entities, ensure_ascii=False)
+        messages.append({"role": "system", "content": (
+            "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
+            "\\nUse this data to answer questions about rooms, devices and current states. "
+            "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
+        )})
+    except ha.HomeAssistantError as exc:
+        await broadcast(event("timeline.log", {"domainId":"integrations","title":"Home Assistant unavailable","detail":str(exc)}))
+    messages += history
 
     await broadcast(event("domain.state", {
         "domainId": "core", "activation": 0.92, "status": "active",
@@ -190,11 +202,59 @@ async def health():
                 "policy": "retry with the other configured provider after a provider error or timeout",
             },
         },
-        "home_assistant": {
-            "connected": False,
-            "note": "Home Assistant device control is not enabled in this release.",
-        },
+        "home_assistant": await ha_health(),
     }
+
+async def ha_health():
+    try:
+        entities = await ha.get_context()
+        return {"connected": True, "entity_count": len(entities), "allowed_domains": sorted(ha.ALLOWED)}
+    except ha.HomeAssistantError as exc:
+        return {"connected": False, "note": str(exc)}
+
+
+@app.get("/api/ha/entities")
+async def ha_entities():
+    try:
+        return {"items": await ha.get_context()}
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class HAAction(BaseModel):
+    domain: str
+    service: str
+    entity_id: str
+    service_data: dict = Field(default_factory=dict)
+
+
+class HAConfirmation(BaseModel):
+    action_id: str
+    approved: bool
+
+
+@app.post("/api/ha/actions")
+async def ha_action(req: HAAction):
+    try:
+        result = await ha.propose_action(req.domain, req.service, req.entity_id, req.service_data)
+        if result["status"] == "confirmation_required":
+            await broadcast(event("ha.confirmation", result["action"]))
+        else:
+            await broadcast(event("ha.action_result", result))
+        return result
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/ha/confirm")
+async def ha_confirm(req: HAConfirmation):
+    try:
+        result = await ha.confirm_action(req.action_id, req.approved)
+        await broadcast(event("ha.action_result", result))
+        return result
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 @app.get("/api/openrouter/models")
 async def openrouter_models():
@@ -263,6 +323,14 @@ async def neural_socket(ws: WebSocket):
                 data = json.loads(await ws.receive_text())
             except (json.JSONDecodeError, TypeError):
                 continue
+            if data.get("type") == "ha.confirm":
+                try:
+                    result = await ha.confirm_action(str(data.get("action_id", "")), bool(data.get("approved")))
+                    await broadcast(event("ha.action_result", result))
+                    summary = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
+                    await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":summary}))
+                except ha.HomeAssistantError as exc:
+                    await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":f"Action failed: {exc}"}))
             if data.get("type") == "chat.prompt":
                 try:
                     await process_chat(ChatPrompt(content=str(data.get("content","")),
