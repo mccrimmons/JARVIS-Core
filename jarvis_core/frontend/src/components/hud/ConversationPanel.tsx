@@ -64,7 +64,7 @@ export function ConversationPanel() {
           pcm[i] = Math.max(-1, Math.min(1, sample)) * (sample < 0 ? 32768 : 32767);
         }
         const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
-        fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer })
+        fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer as ArrayBuffer })
           .then((response) => response.ok ? response.json() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech recognition failed'))))
           .then((result: { text: string }) => sendMessage(result.text, provider, cloudModel || undefined))
           .catch((error) => sendMessage('Voice input failed: ' + (error instanceof Error ? error.message : 'unknown error')));
