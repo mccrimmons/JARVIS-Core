@@ -34,7 +34,10 @@ export function ConversationPanel() {
     let stream: MediaStream | null = null;
     let context: AudioContext | null = null;
     let processor: ScriptProcessorNode | null = null;
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
     const chunks: Float32Array[] = [];
+    let capturedSamples = 0;
+    const maxRecordingSeconds = 30;
     const start = async () => {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -42,9 +45,19 @@ export function ConversationPanel() {
         context = new AudioContext();
         const source = context.createMediaStreamSource(stream);
         processor = context.createScriptProcessor(4096, 1, 1);
-        processor.onaudioprocess = (event) => { if (active) chunks.push(new Float32Array(event.inputBuffer.getChannelData(0))); };
+        const maxSamples = Math.floor(context.sampleRate * maxRecordingSeconds);
+        processor.onaudioprocess = (event) => {
+          if (!active || capturedSamples >= maxSamples) return;
+          const available = maxSamples - capturedSamples;
+          const frame = event.inputBuffer.getChannelData(0);
+          const length = Math.min(frame.length, available);
+          chunks.push(new Float32Array(frame.subarray(0, length)));
+          capturedSamples += length;
+          if (capturedSamples >= maxSamples) toggleMic();
+        };
         source.connect(processor);
         processor.connect(context.destination);
+        stopTimer = setTimeout(() => { if (active) toggleMic(); }, maxRecordingSeconds * 1000);
       } catch (error) {
         setVoicePipelineState('idle');
         sendMessage('Microphone unavailable: ' + (error instanceof Error ? error.message : 'permission denied'));
@@ -53,13 +66,19 @@ export function ConversationPanel() {
     void start();
     return () => {
       active = false;
+      if (stopTimer) clearTimeout(stopTimer);
       if (processor) { processor.disconnect(); processor.onaudioprocess = null; }
       if (stream) stream.getTracks().forEach((track) => track.stop());
       const rate = context?.sampleRate ?? 48000;
       if (context) void context.close();
-      if (chunks.length) {
+      if (capturedSamples) {
         setVoicePipelineState('processing');
-        const input = chunks.flatMap((chunk) => Array.from(chunk));
+        const input = new Float32Array(capturedSamples);
+        let inputOffset = 0;
+        for (const chunk of chunks) {
+          input.set(chunk, inputOffset);
+          inputOffset += chunk.length;
+        }
         const ratio = rate / 16000;
         const pcm = new Int16Array(Math.floor(input.length / ratio));
         for (let i = 0; i < pcm.length; i++) {
