@@ -547,7 +547,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       type: 'SET_VOICE',
       patch: {
         micActive: nextMic,
-        pipelineState: nextMic ? 'listening' : 'processing',
+        pipelineState: nextMic ? 'listening' : 'idle',
         backendReady: state.backend.mode === 'live',
       },
     });
@@ -564,11 +564,11 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activityEngine.emit({
       type: 'timeline.log',
       timestamp: Date.now(),
-      source: 'simulated',
+      source: 'live',
       payload: {
         domainId: 'communication',
-        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'} (Simulated)`,
-        detail: 'Piper TTS engine will bind here once the Python FastAPI backend is connected.',
+        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'}`,
+        detail: 'Spoken assistant replies are routed through the configured Home Assistant Assist TTS pipeline.',
       },
     });
   }, [state.voice.ttsEnabled]);
