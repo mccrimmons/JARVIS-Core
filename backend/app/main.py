@@ -42,43 +42,122 @@ async def broadcast(data):
     for ws in dead:
         clients.discard(ws)
 
-def route_provider(requested, text, options):
+def provider_is_configured(provider, options, local_model=None, cloud_model=None):
+    if provider == "local":
+        return bool(
+            str(options.get("ollama_base_url", "")).strip()
+            and str(local_model or options.get("ollama_model", "")).strip()
+        )
+    return bool(
+        str(options.get("openrouter_api_key", "")).strip()
+        and str(cloud_model or options.get("openrouter_model", "")).strip()
+    )
+
+
+def route_provider(requested, message, options):
     if requested in ("local", "cloud"):
         return requested
-    local_terms = ("home assistant", "lights", "light ", "switch", "socket", "plug",
+    local_terms = (
+        "home assistant", "lights", "light ", "switch", "socket", "plug",
         "temperature", "thermostat", "door", "gate", "window", "washing machine",
         "dishwasher", "garden", "rain", "sensor", "automation", "script", "scene",
-        "turn on", "turn off")
-    if any(term in text.lower() for term in local_terms):
-        return "local"
-    return "cloud" if options.get("openrouter_api_key") else "local"
+        "turn on", "turn off",
+    )
+    preferred = "local" if any(term in message.lower() for term in local_terms) else (
+        "cloud" if options.get("openrouter_api_key") else "local"
+    )
+    alternative = "cloud" if preferred == "local" else "local"
+    if provider_is_configured(preferred, options):
+        return preferred
+    if provider_is_configured(alternative, options):
+        return alternative
+    return preferred
+
+
+async def generate_with_fallback(req, messages, options):
+    primary = route_provider(req.provider, req.content, options)
+    secondary = "cloud" if primary == "local" else "local"
+    attempts = [primary]
+    if provider_is_configured(secondary, options, req.local_model, req.cloud_model):
+        attempts.append(secondary)
+
+    failures = []
+    for index, provider in enumerate(attempts):
+        model_choice = req.cloud_model if provider == "cloud" else req.local_model
+        try:
+            if provider == "cloud":
+                answer, model = await openrouter_chat(messages, model_choice)
+            else:
+                answer, model = await ollama_chat(messages, model_choice)
+            return answer, provider, model, index > 0, failures
+        except ProviderError as exc:
+            failures.append(f"{provider.upper()}: {exc}")
+            log.warning("%s provider attempt failed: %s", provider, exc)
+            if index + 1 < len(attempts):
+                await broadcast(event("timeline.log", {
+                    "domainId": "core",
+                    "title": f"{provider.upper()} unavailable, trying fallback",
+                    "detail": str(exc),
+                }))
+
+    raise ProviderError(" | ".join(failures) if failures else f"{primary.upper()} is not configured.")
+
 
 async def process_chat(req):
     options = get_options()
-    provider = route_provider(req.provider, req.content, options)
     cid = req.conversation_id.strip() or "default"
-    add_message(cid, "user", req.content, provider, str(uuid.uuid4()))
-    history = recent_messages(cid, provider, max(2, min(int(options.get("history_limit", 12)), 30)))
-    messages = [{"role": "system", "content": str(options.get("system_prompt", ""))}] + history
-    await broadcast(event("domain.state", {"domainId":"core","activation":0.92,
-        "status":"active","currentTask":f"Routing request to {provider} intelligence"}))
-    await broadcast(event("timeline.log", {"domainId":"core","title":"Request routed",
-        "detail":f"{provider.upper()} provider selected. Provider histories are isolated."}))
+    history_limit = max(2, min(int(options.get("history_limit", 12)), 30))
+    selected = route_provider(req.provider, req.content, options)
+
+    # Store the user turn once and load the conversation across provider changes.
+    add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
+    history = recent_messages(cid, limit=history_limit)
+    system_prompt = str(options.get("system_prompt", "")).strip()
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + history
+
+    await broadcast(event("domain.state", {
+        "domainId": "core", "activation": 0.92, "status": "active",
+        "currentTask": f"Routing request to {selected} intelligence",
+    }))
+    await broadcast(event("timeline.log", {
+        "domainId": "core", "title": "Request routed",
+        "detail": f"{selected.upper()} selected. Automatic fallback is enabled where the alternative is configured.",
+    }))
+
     try:
-        answer, model = await (openrouter_chat(messages, req.cloud_model) if provider == "cloud"
-                               else ollama_chat(messages, req.local_model))
+        answer, actual_provider, model, fallback_used, failures = await generate_with_fallback(
+            req, messages, options
+        )
     except ProviderError as exc:
-        await broadcast(event("timeline.log", {"domainId":"core","title":"Provider unavailable","detail":str(exc)}))
-        raise HTTPException(status_code=503, detail=str(exc))
-    answer = str(answer).strip() or "I didn't receive a usable response from the model."
+        await broadcast(event("timeline.log", {
+            "domainId": "core", "title": "All configured providers failed", "detail": str(exc)
+        }))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    answer = str(answer).strip()
+    if not answer:
+        raise HTTPException(status_code=502, detail=f"{actual_provider.upper()} returned an empty response.")
+
     mid = str(uuid.uuid4())
-    add_message(cid, "assistant", answer, provider, mid)
-    await broadcast(event("timeline.log", {"domainId":"communication","title":"Response delivered",
-        "detail":f"{provider.upper()} · {model}"}))
-    await broadcast(event("domain.state", {"domainId":"communication","activation":0.85,
-        "status":"active","currentTask":f"Response delivered via {provider}"}))
-    await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
-    return {"id":mid,"content":answer,"provider":provider,"model":model,"conversation_id":cid}
+    add_message(cid, "assistant", answer, actual_provider, mid)
+    delivery_detail = f"{actual_provider.upper()} · {model}"
+    if fallback_used:
+        delivery_detail = f"Fallback succeeded: {delivery_detail}. Primary failure: {failures[0]}"
+    await broadcast(event("timeline.log", {
+        "domainId": "communication", "title": "Response delivered", "detail": delivery_detail
+    }))
+    await broadcast(event("domain.state", {
+        "domainId": "communication", "activation": 0.85, "status": "active",
+        "currentTask": f"Response delivered via {actual_provider}{' (fallback)' if fallback_used else ''}",
+    }))
+    await broadcast(event("chat.message", {
+        "id": mid, "role": "assistant", "content": answer,
+        "provider": actual_provider, "model": model, "fallback": fallback_used,
+    }))
+    return {
+        "id": mid, "content": answer, "provider": actual_provider, "model": model,
+        "fallback_used": fallback_used, "conversation_id": cid,
+    }
 
 @app.on_event("startup")
 async def startup():
