@@ -75,6 +75,9 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
                     handler = data.get("runner_data", {}).get("stt_binary_handler_id")
                     if handler is None:
                         raise AssistVoiceError("Assist pipeline did not provide an audio handler.")
+                elif kind == "stt-start":
+                    if handler is None:
+                        raise AssistVoiceError("Assist pipeline did not initialise speech recognition.")
                     for offset in range(0, len(pcm), 32000):
                         await ws.send(bytes([handler]) + pcm[offset:offset + 32000])
                     await ws.send(bytes([handler]))
