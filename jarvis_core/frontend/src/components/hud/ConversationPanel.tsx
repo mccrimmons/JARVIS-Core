@@ -88,7 +88,7 @@ export function ConversationPanel() {
         audio.onended = () => URL.revokeObjectURL(audioUrl);
         return audio.play();
       })
-      .catch((error) => sendMessage('Voice output failed: ' + (error instanceof Error ? error.message : 'unknown error')));
+      .catch((error) => console.error('JARVIS speech output failed:', error));
   }, [messages.length, voice.ttsEnabled]);
 
 
