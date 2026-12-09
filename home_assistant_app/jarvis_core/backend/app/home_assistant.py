@@ -4,6 +4,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from .store import save_pending_action, consume_pending_action
 
 import httpx
 import websockets
@@ -15,7 +16,6 @@ ALLOWED = {
     "climate": {"set_temperature", "set_hvac_mode", "turn_on", "turn_off"},
 }
 CONSEQUENTIAL = {"switch", "climate"}
-PENDING = {}
 
 
 class HomeAssistantError(RuntimeError):
@@ -139,44 +139,46 @@ async def propose_action(domain, service, entity_id, service_data=None):
         "entity_id": entity_id, "name": (current.get("attributes") or {}).get("friendly_name", entity_id), "service_data": data,
         "requires_confirmation": needs_confirmation,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "before_state": current.get("state"),
     }
     if needs_confirmation:
-        PENDING[pending_id] = item
+        save_pending_action(pending_id, item, datetime.now(timezone.utc).timestamp() + 120)
         return {"status": "confirmation_required", "action": item}
     return await execute_action(item)
 
 
 async def execute_action(item):
     domain, service = item["domain"], item["service"]
+    before = item.get("before_state")
     await request("POST", f"services/{domain}/{service}", json=item["service_data"])
-    await asyncio.sleep(0.5)
-    rows = await states()
-    targets = {row["entity_id"]: row for row in rows if row.get("entity_id") == item["entity_id"]}
-    result = targets.get(item["entity_id"])
-    attrs = result.get("attributes", {}) if result else {}
-    verified = False
-    if result:
-        if service == "turn_on" and domain in {"light", "switch", "climate"}:
-            verified = result.get("state") == "on" or (domain == "climate" and result.get("state") not in {"off", "unavailable", "unknown"})
+    deadline = asyncio.get_running_loop().time() + 5.0
+    result, attrs, verified = None, {}, False
+    while True:
+        rows = await states()
+        result = next((row for row in rows if row.get("entity_id") == item["entity_id"]), None)
+        attrs = (result or {}).get("attributes") or {}
+        state = (result or {}).get("state")
+        if service == "turn_on":
+            verified = state == "on" if domain in {"light", "switch"} else state not in {"off", "unavailable", "unknown", None}
         elif service == "turn_off":
-            verified = result.get("state") == "off"
+            verified = state == "off"
         elif service == "toggle":
-            verified = result.get("state") in {"on", "off"}
+            expected = "off" if before == "on" else "on" if before == "off" else None
+            verified = expected is not None and state == expected
         elif service == "set_temperature":
-            verified = abs(float(attrs.get("temperature", -999)) - float(item["service_data"]["temperature"])) < 0.2
+            try: verified = abs(float(attrs.get("temperature", -999)) - float(item["service_data"]["temperature"])) < 0.2
+            except (TypeError, ValueError): verified = False
         elif service == "set_hvac_mode":
             verified = attrs.get("hvac_mode") == item["service_data"]["hvac_mode"]
-    return {
-        "status": "executed" if verified else "submitted_unverified",
-        "verified": verified,
-        "entity_id": item["entity_id"],
-        "state": result.get("state") if result else None,
-        "attributes": attrs,
-    }
+        if verified or asyncio.get_running_loop().time() >= deadline: break
+        await asyncio.sleep(0.25)
+    return {"status": "executed" if verified else "submitted_unverified", "verified": verified,
+            "entity_id": item["entity_id"], "state": result.get("state") if result else None,
+            "attributes": attrs}
 
 
 async def confirm_action(action_id, approved):
-    item = PENDING.pop(action_id, None)
+    item = consume_pending_action(action_id)
     if not item:
         raise HomeAssistantError("That confirmation has expired or no longer exists.")
     created = datetime.fromisoformat(item["created_at"])
