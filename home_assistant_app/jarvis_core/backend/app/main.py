@@ -406,6 +406,7 @@ async def neural_socket(ws: WebSocket):
                     add_message("default", "assistant", summary, "home_assistant", message_id)
                     await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":summary}))
                 except ha.HomeAssistantError as exc:
+                    await broadcast(event("ha.action_result", {"status":"error"}))
                     await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":f"Action failed: {exc}"}))
             if data.get("type") == "chat.prompt":
                 try:
