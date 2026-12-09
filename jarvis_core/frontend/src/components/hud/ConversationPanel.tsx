@@ -78,11 +78,15 @@ export function ConversationPanel() {
 
   useEffect(() => {
     const latest = [...messages].reverse().find((message) => message.role === 'assistant');
-    if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; return; }
     if (!latest) return;
     if (lastSpokenId.current === null) { lastSpokenId.current = latest.id; return; }
-    if (latest.id === lastSpokenId.current) return;
+    if (latest.id === lastSpokenId.current) {
+      if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; }
+      return;
+    }
     lastSpokenId.current = latest.id;
+    if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; return; }
+
     const url = new URL('./api/voice/speak', document.baseURI);
     fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: latest.content }) })
       .then((response) => response.ok ? response.blob() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech output failed'))))
