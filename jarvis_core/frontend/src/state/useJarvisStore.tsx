@@ -389,6 +389,7 @@ interface JarvisContextValue {
   attemptBackendConnect: () => void;
   reportClientFps: (fps: number) => void;
   confirmHaAction: (actionId: string, approved: boolean) => void;
+  setVoicePipelineState: (pipelineState: VoiceControlState['pipelineState']) => void;
 }
 
 const JarvisContext = createContext<JarvisContextValue | null>(null);
@@ -589,6 +590,10 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     wsClientRef.current.connect();
   }, [state.backend.wsUrl]);
 
+  const setVoicePipelineState = useCallback((pipelineState: VoiceControlState['pipelineState']) => {
+    dispatch({ type: 'SET_VOICE', patch: { pipelineState } });
+  }, []);
+
   const confirmHaAction = useCallback((actionId: string, approved: boolean) => {
     wsClientRef.current?.send({ type: 'ha.confirm', action_id: actionId, approved });
   }, []);
@@ -613,6 +618,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       attemptBackendConnect,
       reportClientFps,
       confirmHaAction,
+      setVoicePipelineState,
     }),
     [
       state,
@@ -629,6 +635,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       attemptBackendConnect,
       reportClientFps,
       confirmHaAction,
+      setVoicePipelineState,
     ]
   );
 
