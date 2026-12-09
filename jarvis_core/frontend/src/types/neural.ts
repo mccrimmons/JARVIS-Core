@@ -229,8 +229,7 @@ export type JarvisEvent =
       timestamp: number;
       source: DataSourceMode;
       payload: Partial<VoiceControlState>;
-    };
-
+    }
   | {
       type: 'ha.confirmation';
       timestamp: number;
