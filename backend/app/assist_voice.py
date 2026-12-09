@@ -1,7 +1,9 @@
 """Home Assistant Assist pipeline transport for Whisper STT and Piper TTS."""
+import asyncio
 import json
 import os
 import uuid
+from urllib.parse import urlsplit
 
 import httpx
 import websockets
@@ -44,15 +46,23 @@ async def _command(ws, command):
     command_id = int(uuid.uuid4().int % 2_000_000_000) + 1
     command["id"] = command_id
     await ws.send(json.dumps(command))
-    response = json.loads(await ws.recv())
-    if not response.get("success"):
-        raise AssistVoiceError(response.get("error", {}).get("message", "Home Assistant rejected Assist command."))
-    return command_id
+    while True:
+        try:
+            response = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+        except (asyncio.TimeoutError, json.JSONDecodeError) as exc:
+            raise AssistVoiceError("Home Assistant did not acknowledge the Assist command.") from exc
+        if response.get("id") != command_id:
+            continue
+        if not response.get("success"):
+            raise AssistVoiceError(response.get("error", {}).get("message", "Home Assistant rejected Assist command."))
+        return command_id
 
 
 async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
-    if not pcm or len(pcm) < 1600:
-        raise AssistVoiceError("No usable microphone audio was received.")
+    if sample_rate != 16000:
+        raise AssistVoiceError("Audio must be supplied at 16 kHz.")
+    if not pcm or len(pcm) < 1600 or len(pcm) % 2:
+        raise AssistVoiceError("No usable 16-bit microphone audio was received.")
     if len(pcm) > 12 * 1024 * 1024:
         raise AssistVoiceError("Recording is too long. Please try a shorter message.")
     ws = await _connect()
@@ -127,9 +137,16 @@ async def speak(text: str) -> tuple[bytes, str]:
         url = output["url"]
         if url.startswith("/"):
             url = "http://supervisor/core" + url
+        parsed = urlsplit(url)
+        if (parsed.scheme != "http" or parsed.hostname != "supervisor"
+                or parsed.port not in (None, 80) or parsed.username or parsed.password
+                or not parsed.path.startswith("/core/api/tts_proxy/")):
+            raise AssistVoiceError("Home Assistant returned an unexpected speech-audio URL.")
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(url, params={"token": output["token"]})
             response.raise_for_status()
+            if len(response.content) > 20 * 1024 * 1024:
+                raise AssistVoiceError("Generated speech audio exceeded the 20 MB limit.")
             return response.content, output.get("mime_type", "audio/ogg")
     except (OSError, websockets.WebSocketException, httpx.HTTPError, json.JSONDecodeError) as exc:
         raise AssistVoiceError("The Home Assistant speech generation or audio download failed.") from exc
