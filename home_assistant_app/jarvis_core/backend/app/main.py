@@ -15,7 +15,7 @@ from .store import add_message, recent_messages, list_conversations, connect
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.1.1")
+app = FastAPI(title="JARVIS Core", version="0.1.2")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -169,15 +169,32 @@ async def startup():
 async def health():
     options = get_options()
     models = await ollama_models()
-    return {"status":"ok","version":app.version,
-        "providers":{
-            "openrouter":{"configured":bool(options.get("openrouter_api_key")),
-                          "model":options.get("openrouter_model") if options.get("openrouter_api_key") else None},
-            "ollama":{"configured":bool(options.get("ollama_base_url") and options.get("ollama_model")),
-                      "reachable":bool(models),"model":options.get("ollama_model") or None,
-                      "available_models":models}},
-        "home_assistant":{"connected":False,
-          "note":"Not connected in Core v1. HA access is deliberately deferred until a read-only boundary is designed."}}
+    local_configured = provider_is_configured("local", options)
+    cloud_configured = provider_is_configured("cloud", options)
+    return {
+        "status": "ok",
+        "version": app.version,
+        "providers": {
+            "openrouter": {
+                "configured": cloud_configured,
+                "model": options.get("openrouter_model") if cloud_configured else None,
+            },
+            "ollama": {
+                "configured": local_configured,
+                "reachable": bool(models),
+                "model": options.get("ollama_model") or None,
+                "available_models": models,
+            },
+            "fallback": {
+                "enabled": local_configured and cloud_configured,
+                "policy": "retry with the other configured provider after a provider error or timeout",
+            },
+        },
+        "home_assistant": {
+            "connected": False,
+            "note": "Home Assistant device control is not enabled in this release.",
+        },
+    }
 
 @app.get("/api/openrouter/models")
 async def openrouter_models():
