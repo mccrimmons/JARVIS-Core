@@ -50,6 +50,7 @@ interface JarvisState {
   selectedDomainId: DomainId | null;
   autoSimulation: boolean;
   clientFps: number | null;
+  pendingAction: { id: string; domain: string; service: string; entity_id: string; service_data: Record<string, unknown> } | null;
 }
 
 type InternalAction =
@@ -128,6 +129,7 @@ const INITIAL_STATE: JarvisState = {
   selectedDomainId: null,
   autoSimulation: false,
   clientFps: null,
+  pendingAction: null,
 };
 
 function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState {
@@ -269,6 +271,10 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
             ],
           };
 
+        case 'ha.confirmation':
+          return { ...state, pendingAction: ev.payload };
+        case 'ha.action_result':
+          return { ...state, pendingAction: null };
         case 'voice.state':
           return {
             ...state,
@@ -382,6 +388,7 @@ interface JarvisContextValue {
   toggleTts: () => void;
   attemptBackendConnect: () => void;
   reportClientFps: (fps: number) => void;
+  confirmHaAction: (actionId: string, approved: boolean) => void;
 }
 
 const JarvisContext = createContext<JarvisContextValue | null>(null);
@@ -595,6 +602,10 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     wsClientRef.current.connect();
   }, [state.backend.wsUrl]);
 
+  const confirmHaAction = useCallback((actionId: string, approved: boolean) => {
+    wsClientRef.current?.send({ type: 'ha.confirm', action_id: actionId, approved });
+  }, []);
+
   const reportClientFps = useCallback((fps: number) => {
     dispatch({ type: 'SET_CLIENT_FPS', fps });
   }, []);
@@ -614,6 +625,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleTts,
       attemptBackendConnect,
       reportClientFps,
+      confirmHaAction,
     }),
     [
       state,
@@ -629,6 +641,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleTts,
       attemptBackendConnect,
       reportClientFps,
+      confirmHaAction,
     ]
   );
 
