@@ -112,11 +112,22 @@ async def propose_action(domain, service, entity_id, service_data=None):
     if not isinstance(entity_id, str) or not entity_id.startswith(domain + "."):
         raise HomeAssistantError("A valid target entity is required.")
     data = dict(service_data or {})
-    data["entity_id"] = entity_id
+    allowed_fields = set()
     if domain == "climate" and service == "set_temperature":
+        allowed_fields = {"temperature"}
         temperature = data.get("temperature")
         if not isinstance(temperature, (int, float)) or not 5 <= float(temperature) <= 30:
             raise HomeAssistantError("Climate target must be between 5°C and 30°C.")
+    elif domain == "climate" and service == "set_hvac_mode":
+        allowed_fields = {"hvac_mode"}
+        if data.get("hvac_mode") not in {"off", "heat", "cool", "auto", "heat_cool", "dry", "fan_only"}:
+            raise HomeAssistantError("That HVAC mode is not supported.")
+    if set(data) - allowed_fields:
+        raise HomeAssistantError("The requested service data contains unsupported fields.")
+    known = {row.get("entity_id") for row in await states()}
+    if entity_id not in known:
+        raise HomeAssistantError("That Home Assistant entity does not exist.")
+    data["entity_id"] = entity_id
     pending_id = str(uuid.uuid4())
     needs_confirmation = domain in CONSEQUENTIAL or (domain == "light" and service == "turn_off")
     item = {
