@@ -7,7 +7,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Requ
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
@@ -305,7 +305,7 @@ class HAAction(BaseModel):
 
 class HAConfirmation(BaseModel):
     action_id: str
-    approved: bool
+    approved: StrictBool
 
 
 @app.post("/api/ha/actions")
@@ -404,7 +404,10 @@ async def neural_socket(ws: WebSocket):
                 continue
             if data.get("type") == "ha.confirm":
                 try:
-                    result = await ha.confirm_action(str(data.get("action_id", "")), bool(data.get("approved")))
+                    approved = data.get("approved")
+                    if type(approved) is not bool:
+                        raise ha.HomeAssistantError("Confirmation must be an explicit true or false value.")
+                    result = await ha.confirm_action(str(data.get("action_id", "")), approved)
                     await broadcast(event("ha.action_result", result))
                     summary = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
                     message_id = str(uuid.uuid4())
