@@ -24,13 +24,20 @@ def add_message(conversation_id, role, content, provider, message_id):
                    (message_id, conversation_id, role, content, provider, now))
     return now
 
-def recent_messages(conversation_id, provider, limit=12):
+def recent_messages(conversation_id, provider=None, limit=12):
+    """Return one chronological conversation across providers.
+
+    provider remains an optional compatibility argument, but is intentionally
+    not a filter so changing AI providers does not break conversational context.
+    """
     with connect() as db:
         rows = db.execute(
-            "SELECT role, content FROM messages WHERE conversation_id=? AND provider=? ORDER BY created_at DESC LIMIT ?",
-            (conversation_id, provider, limit)
+            "SELECT role, content FROM messages WHERE conversation_id=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (conversation_id, limit)
         ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
 
 def list_conversations(limit=30):
     with connect() as db:
