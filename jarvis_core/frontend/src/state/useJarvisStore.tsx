@@ -50,7 +50,7 @@ interface JarvisState {
   selectedDomainId: DomainId | null;
   autoSimulation: boolean;
   clientFps: number | null;
-  pendingAction: { id: string; domain: string; service: string; entity_id: string; service_data: Record<string, unknown> } | null;
+  pendingAction: { id: string; domain: string; service: string; entity_id: string; name?: string; service_data: Record<string, unknown> } | null;
 }
 
 type InternalAction =
