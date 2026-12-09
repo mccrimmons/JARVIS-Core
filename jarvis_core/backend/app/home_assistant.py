@@ -48,7 +48,7 @@ async def request(method, path, **kwargs):
 
 async def registry_data():
     token = _token()
-    ws = await websockets.connect(os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket"))
+    ws = await websockets.connect(os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket"), max_size=20 * 1024 * 1024)
     try:
         greeting = json.loads(await ws.recv())
         if greeting.get("type") != "auth_required":
