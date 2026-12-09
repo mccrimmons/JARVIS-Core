@@ -167,7 +167,7 @@ export function ConversationPanel() {
 
       {state.pendingAction && (
         <div className="ha-action-confirmation" role="alert">
-          <p>JARVIS wants to {state.pendingAction.service.replace('_', ' ')} <strong>{state.pendingAction.entity_id}</strong>.</p>
+          <p>JARVIS wants to {state.pendingAction.service.replace('_', ' ')} <strong>{(state.pendingAction.name || state.pendingAction.entity_id)}</strong>.</p>
           <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, true)}>Confirm</button>
           <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, false)}>Cancel</button>
         </div>
