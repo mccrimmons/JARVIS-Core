@@ -179,6 +179,9 @@ async def confirm_action(action_id, approved):
     item = PENDING.pop(action_id, None)
     if not item:
         raise HomeAssistantError("That confirmation has expired or no longer exists.")
+    created = datetime.fromisoformat(item["created_at"])
+    if (datetime.now(timezone.utc) - created).total_seconds() > 120:
+        raise HomeAssistantError("That confirmation expired after two minutes. Please request the action again.")
     if not approved:
         return {"status": "cancelled", "entity_id": item["entity_id"]}
     return await execute_action(item)
