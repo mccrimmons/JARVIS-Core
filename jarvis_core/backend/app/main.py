@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
 from .store import add_message, recent_messages, list_conversations, connect
-from . import home_assistant as ha\nfrom . import assist_voice
+from . import home_assistant as ha
+from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
