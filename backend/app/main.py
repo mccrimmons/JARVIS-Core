@@ -76,7 +76,7 @@ def route_provider(requested, message, options):
     return preferred
 
 
-async def generate_with_fallback(req, messages, options):
+async def generate_with_fallback(req, messages_by_provider, options):
     primary = route_provider(req.provider, req.content, options)
     secondary = "cloud" if primary == "local" else "local"
     attempts = [primary]
@@ -88,9 +88,9 @@ async def generate_with_fallback(req, messages, options):
         model_choice = req.cloud_model if provider == "cloud" else req.local_model
         try:
             if provider == "cloud":
-                answer, model = await openrouter_chat(messages, model_choice)
+                answer, model = await openrouter_chat(messages_by_provider['cloud'], model_choice)
             else:
-                answer, model = await ollama_chat(messages, model_choice)
+                answer, model = await ollama_chat(messages_by_provider['local'], model_choice)
             return answer, provider, model, index > 0, failures
         except ProviderError as exc:
             failures.append(f"{provider.upper()}: {exc}")
@@ -113,7 +113,7 @@ async def process_chat(req):
 
     # Store the user turn once and load the conversation across provider changes.
     add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
-    history = recent_messages(cid, limit=history_limit)
+    history = recent_messages(cid, provider=selected, limit=history_limit)
 
     # Deterministic, allowlisted command path. The model cannot invent service calls.
     try:
@@ -161,18 +161,23 @@ async def process_chat(req):
         log.warning("Home Assistant action resolution unavailable: %s", exc)
 
     system_prompt = str(options.get("system_prompt", "")).strip()
-    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+    base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+    cloud_history = recent_messages(cid, provider="cloud", limit=history_limit)
+    local_history = recent_messages(cid, provider="local", limit=history_limit)
+    cloud_messages = base_messages + cloud_history
+    local_messages = list(base_messages)
     try:
         entities = await ha.get_context()
         snapshot = json.dumps(entities, ensure_ascii=False)
-        messages.append({"role": "system", "content": (
+        local_messages.append({"role": "system", "content": (
             "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
             "\nUse this data to answer questions about rooms, devices and current states. "
             "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
         )})
     except ha.HomeAssistantError as exc:
         await broadcast(event("timeline.log", {"domainId":"integrations","title":"Home Assistant unavailable","detail":str(exc)}))
-    messages += history
+    local_messages += local_history
+    messages_by_provider = {"local": local_messages, "cloud": cloud_messages}
 
     await broadcast(event("domain.state", {
         "domainId": "core", "activation": 0.92, "status": "active",
@@ -185,7 +190,7 @@ async def process_chat(req):
 
     try:
         answer, actual_provider, model, fallback_used, failures = await generate_with_fallback(
-            req, messages, options
+            req, messages_by_provider, options
         )
     except ProviderError as exc:
         await broadcast(event("timeline.log", {
