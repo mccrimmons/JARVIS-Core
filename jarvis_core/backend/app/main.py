@@ -320,7 +320,7 @@ async def ha_action(req: HAAction):
 async def ha_confirm(req: HAConfirmation):
     try:
         result = await ha.confirm_action(req.action_id, req.approved)
-        detail = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
+        detail = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
         message_id = str(uuid.uuid4())
         add_message("default", "assistant", detail, "home_assistant", message_id)
         await broadcast(event("ha.action_result", result))
@@ -401,7 +401,7 @@ async def neural_socket(ws: WebSocket):
                 try:
                     result = await ha.confirm_action(str(data.get("action_id", "")), bool(data.get("approved")))
                     await broadcast(event("ha.action_result", result))
-                    summary = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
+                    summary = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
                     message_id = str(uuid.uuid4())
                     add_message("default", "assistant", summary, "home_assistant", message_id)
                     await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":summary}))
