@@ -98,8 +98,36 @@ export function ConversationPanel() {
         ))}
       </div>
 
-      <form className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`} onSubmit={handleSubmit}>
-        <div className="chat-provider-controls">
+      <form
+        className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`}
+        onSubmit={handleSubmit}
+        style={{
+          display: 'flex',
+          flex: '0 0 78px',
+          flexDirection: 'column',
+          gap: '8px',
+          width: '100%',
+          height: '78px',
+          minHeight: '78px',
+          minWidth: 0,
+          margin: 0,
+          padding: 0,
+          overflow: 'visible',
+          boxSizing: 'border-box',
+        }}
+      >
+        <div
+          className="chat-provider-controls"
+          style={{
+            display: 'flex',
+            flex: '0 0 30px',
+            alignItems: 'center',
+            gap: '8px',
+            width: '100%',
+            height: '30px',
+            minWidth: 0,
+          }}
+        >
         <select
           aria-label="JARVIS AI provider"
           className="hud-select"
@@ -125,17 +153,57 @@ export function ConversationPanel() {
           </select>
         )}
         </div>
-        <input
-          type="text"
-          className="chat-input"
-          placeholder="Message JARVIS..."
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button type="submit" className="chat-send-btn" disabled={!input.trim()}>
-          <Send size={14} />
-          <span>Transmit</span>
-        </button>
+        <div
+          className="chat-message-controls"
+          style={{
+            display: 'flex',
+            flex: '0 0 38px',
+            alignItems: 'stretch',
+            gap: '8px',
+            width: '100%',
+            height: '38px',
+            minWidth: 0,
+          }}
+        >
+          <input
+            type="text"
+            className="chat-input"
+            placeholder="Message JARVIS..."
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            style={{
+              display: 'block',
+              flex: '1 1 0',
+              width: 0,
+              height: '38px',
+              minHeight: '38px',
+              minWidth: 0,
+              boxSizing: 'border-box',
+            }}
+          />
+          <button
+            type="submit"
+            className="chat-send-btn"
+            disabled={!input.trim()}
+            style={{
+              display: 'inline-flex',
+              flex: '0 0 94px',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '6px',
+              width: '94px',
+              height: '38px',
+              minHeight: '38px',
+              minWidth: '94px',
+              whiteSpace: 'nowrap',
+              boxSizing: 'border-box',
+              padding: '0 8px',
+            }}
+          >
+            <Send size={14} />
+            <span>Transmit</span>
+          </button>
+        </div>
       </form>
     </HudPanel>
   );
