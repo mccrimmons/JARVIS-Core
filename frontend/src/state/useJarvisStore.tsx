@@ -50,7 +50,7 @@ interface JarvisState {
   selectedDomainId: DomainId | null;
   autoSimulation: boolean;
   clientFps: number | null;
-  pendingAction: { id: string; domain: string; service: string; entity_id: string; service_data: Record<string, unknown> } | null;
+  pendingAction: { id: string; domain: string; service: string; entity_id: string; name?: string; service_data: Record<string, unknown> } | null;
 }
 
 type InternalAction =
@@ -548,23 +548,10 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       patch: {
         micActive: nextMic,
         pipelineState: nextMic ? 'listening' : 'idle',
+        backendReady: state.backend.mode === 'live',
       },
     });
-    if (nextMic) {
-      activityEngine.runSequence(
-        {
-          title: 'Simulated Voice Capture',
-          trigger: 'Voice Control Toggle (Whisper Pending)',
-          completionSummary: 'Simulated audio capture checked; Whisper STT awaiting backend.',
-          steps: [
-            { from: 'user', to: 'perception', action: 'Simulate mic capture stream (Whisper pending)', delayMs: 60 },
-            { from: 'perception', to: 'core', action: 'Standby for live STT transcript', delayMs: 650 },
-          ],
-        },
-        'simulated'
-      );
-    }
-  }, [state.voice.micActive]);
+  }, [state.voice.micActive, state.backend.mode]);
 
   const toggleTts = useCallback(() => {
     const nextTts = !state.voice.ttsEnabled;
@@ -577,11 +564,11 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activityEngine.emit({
       type: 'timeline.log',
       timestamp: Date.now(),
-      source: 'simulated',
+      source: 'live',
       payload: {
         domainId: 'communication',
-        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'} (Simulated)`,
-        detail: 'Piper TTS engine will bind here once the Python FastAPI backend is connected.',
+        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'}`,
+        detail: 'Spoken assistant replies are routed through the configured Home Assistant Assist TTS pipeline.',
       },
     });
   }, [state.voice.ttsEnabled]);
