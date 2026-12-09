@@ -123,7 +123,7 @@ async def process_chat(req):
         if action_match:
             verb, target, number = action_match.groups()
             candidates = [item for item in entities_for_action
-                if target in item["name"].lower() or target == item["entity_id"].lower()]
+                if target in item["name"].lower() or target == item["entity_id"].lower() or (item.get("area") and item["area"].lower() in target)]
             if len(candidates) == 1:
                 entity = candidates[0]
                 domain = entity["domain"]
