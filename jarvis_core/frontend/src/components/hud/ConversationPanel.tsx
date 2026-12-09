@@ -174,7 +174,7 @@ export function ConversationPanel() {
       )}
 
       <form
-        className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`
+        className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`}
         onSubmit={handleSubmit}
         style={{
           display: 'flex',
