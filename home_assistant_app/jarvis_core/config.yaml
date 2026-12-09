@@ -1,7 +1,7 @@
 name: "JARVIS Core"
-version: "0.1.12"
+version: "0.2.0"
 slug: "jarvis_core"
-description: "JARVIS coordinator, dual AI provider routing, and persistent conversation memory."
+description: "JARVIS coordinator with Home Assistant awareness, guarded device actions, and persistent conversation memory."
 arch:
   - amd64
 init: false
@@ -16,7 +16,8 @@ options:
   openrouter_model: "anthropic/claude-sonnet-4"
   ollama_base_url: ""
   ollama_model: ""
-  system_prompt: "You are JARVIS, a composed, capable British household assistant. Be concise, accurate and conversational. Never claim to have performed an action unless a connected tool confirms it. You currently have no Home Assistant device-control tools."
+  system_prompt: "You are JARVIS, a composed, capable British household assistant. Be concise, accurate and conversational. Use the supplied live Home Assistant context to answer device and room questions. Never claim to have performed an action unless a connected tool confirms it."
+homeassistant_api: true
 schema:
   openrouter_api_key: password
   openrouter_model: str
