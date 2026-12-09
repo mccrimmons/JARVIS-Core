@@ -119,11 +119,11 @@ async def process_chat(req):
     try:
         entities_for_action = await ha.get_context()
         command = req.content.strip().lower()
-        action_match = re.match(r"^(?:please\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
+        action_match = re.match(r"^(?:(?:please|can you|could you|would you)\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(?:the\s+)?(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
         if action_match:
             verb, target, number = action_match.groups()
             candidates = [item for item in entities_for_action
-                if target in item["name"].lower() or target == item["entity_id"].lower()]
+                if target in item["name"].lower() or target == item["entity_id"].lower() or (item.get("area") and item["area"].lower() in target and (("light" in target and item["domain"] == "light") or ("switch" in target and item["domain"] == "switch") or ("climate" in target and item["domain"] == "climate") or ("scene" in target and item["domain"] == "scene")))]
             if len(candidates) == 1:
                 entity = candidates[0]
                 domain = entity["domain"]
@@ -320,7 +320,11 @@ async def ha_action(req: HAAction):
 async def ha_confirm(req: HAConfirmation):
     try:
         result = await ha.confirm_action(req.action_id, req.approved)
+        detail = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
+        message_id = str(uuid.uuid4())
+        add_message("default", "assistant", detail, "home_assistant", message_id)
         await broadcast(event("ha.action_result", result))
+        await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":detail}))
         return result
     except ha.HomeAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -397,8 +401,10 @@ async def neural_socket(ws: WebSocket):
                 try:
                     result = await ha.confirm_action(str(data.get("action_id", "")), bool(data.get("approved")))
                     await broadcast(event("ha.action_result", result))
-                    summary = "Action cancelled." if result["status"] == "cancelled" else f"Action result for {result.get('entity_id')}: {result.get('state', result['status'])}"
-                    await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":summary}))
+                    summary = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
+                    message_id = str(uuid.uuid4())
+                    add_message("default", "assistant", summary, "home_assistant", message_id)
+                    await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":summary}))
                 except ha.HomeAssistantError as exc:
                     await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":f"Action failed: {exc}"}))
             if data.get("type") == "chat.prompt":
