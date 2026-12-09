@@ -4,7 +4,7 @@ import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
 export function ConversationPanel() {
-  const { state, sendMessage, toggleMic, toggleTts } = useJarvisStore();
+  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction } = useJarvisStore();
   const { messages, voice, backend } = state;
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
@@ -98,8 +98,16 @@ export function ConversationPanel() {
         ))}
       </div>
 
+      {state.pendingAction && (
+        <div className="ha-action-confirmation" role="alert">
+          <p>JARVIS wants to {state.pendingAction.service.replace('_', ' ')} <strong>{state.pendingAction.entity_id}</strong>.</p>
+          <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, true)}>Confirm</button>
+          <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, false)}>Cancel</button>
+        </div>
+      )}
+
       <form
-        className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`}
+        className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`
         onSubmit={handleSubmit}
         style={{
           display: 'flex',
