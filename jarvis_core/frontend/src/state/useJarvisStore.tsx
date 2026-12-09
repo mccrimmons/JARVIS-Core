@@ -547,24 +547,11 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       type: 'SET_VOICE',
       patch: {
         micActive: nextMic,
-        pipelineState: nextMic ? 'listening' : 'idle',
+        pipelineState: nextMic ? 'listening' : 'processing',
+        backendReady: state.backend.mode === 'live',
       },
     });
-    if (nextMic) {
-      activityEngine.runSequence(
-        {
-          title: 'Simulated Voice Capture',
-          trigger: 'Voice Control Toggle (Whisper Pending)',
-          completionSummary: 'Simulated audio capture checked; Whisper STT awaiting backend.',
-          steps: [
-            { from: 'user', to: 'perception', action: 'Simulate mic capture stream (Whisper pending)', delayMs: 60 },
-            { from: 'perception', to: 'core', action: 'Standby for live STT transcript', delayMs: 650 },
-          ],
-        },
-        'simulated'
-      );
-    }
-  }, [state.voice.micActive]);
+  }, [state.voice.micActive, state.backend.mode]);
 
   const toggleTts = useCallback(() => {
     const nextTts = !state.voice.ttsEnabled;
