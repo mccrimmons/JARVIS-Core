@@ -1,4 +1,4 @@
-import json, logging, uuid, os, httpx
+import json, logging, uuid, os, httpx, re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -113,6 +113,52 @@ async def process_chat(req):
     # Store the user turn once and load the conversation across provider changes.
     add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
     history = recent_messages(cid, limit=history_limit)
+
+    # Deterministic, allowlisted command path. The model cannot invent service calls.
+    try:
+        entities_for_action = await ha.get_context()
+        command = req.content.strip().lower()
+        action_match = re.match(r"^(?:please\\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\\s+(.+?)(?:\\s+to\\s+(\\d+(?:\\.\\d+)?))?(?:\\s+degrees?)?$", command)
+        if action_match:
+            verb, target, number = action_match.groups()
+            candidates = [item for item in entities_for_action
+                if target in item["name"].lower() or target == item["entity_id"].lower()]
+            if len(candidates) == 1:
+                entity = candidates[0]
+                domain = entity["domain"]
+                service = None
+                service_data = {}
+                if verb in ("turn on", "switch on") and domain in ("light", "switch", "climate"):
+                    service = "turn_on"
+                elif verb in ("turn off", "switch off") and domain in ("light", "switch", "climate"):
+                    service = "turn_off"
+                elif verb == "toggle" and domain in ("light", "switch"):
+                    service = "toggle"
+                elif verb == "activate" and domain == "scene":
+                    service = "turn_on"
+                elif verb == "set" and number and domain == "climate":
+                    service = "set_temperature"
+                    service_data["temperature"] = float(number)
+                if service:
+                    outcome = await ha.propose_action(domain, service, entity["entity_id"], service_data)
+                    if outcome["status"] == "confirmation_required":
+                        await broadcast(event("ha.confirmation", outcome["action"]))
+                        answer = f"I can {service.replace('_', ' ')} {entity['name']}. Please confirm the action."
+                    else:
+                        answer = f"Action submitted for {entity['name']}. Current state: {outcome.get('state') or 'not yet verified'}."
+                    mid = str(uuid.uuid4())
+                    add_message(cid, "assistant", answer, "home_assistant", mid)
+                    await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
+                    return {"id":mid,"content":answer,"provider":"home_assistant","model":"guarded-action","fallback_used":False,"conversation_id":cid}
+            elif len(candidates) > 1:
+                answer = "I found more than one matching device: " + ", ".join(item["name"] for item in candidates[:8]) + ". Which one did you mean?"
+                mid = str(uuid.uuid4())
+                add_message(cid, "assistant", answer, "home_assistant", mid)
+                await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
+                return {"id":mid,"content":answer,"provider":"home_assistant","model":"entity-resolver","fallback_used":False,"conversation_id":cid}
+    except ha.HomeAssistantError as exc:
+        log.warning("Home Assistant action resolution unavailable: %s", exc)
+
     system_prompt = str(options.get("system_prompt", "")).strip()
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
     try:
