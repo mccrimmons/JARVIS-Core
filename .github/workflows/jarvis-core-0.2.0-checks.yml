@@ -34,3 +34,10 @@ jobs:
           cache-dependency-path: jarvis_core/frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Home Assistant app image
+        run: docker build --tag jarvis-core:0.2.0 ./jarvis_core
