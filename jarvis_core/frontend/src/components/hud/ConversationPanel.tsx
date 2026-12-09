@@ -125,17 +125,19 @@ export function ConversationPanel() {
           </select>
         )}
         </div>
-        <input
-          type="text"
-          className="chat-input"
-          placeholder="Message JARVIS..."
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button type="submit" className="chat-send-btn" disabled={!input.trim()}>
-          <Send size={14} />
-          <span>Transmit</span>
-        </button>
+        <div className="chat-message-controls">
+          <input
+            type="text"
+            className="chat-input"
+            placeholder="Message JARVIS..."
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+          />
+          <button type="submit" className="chat-send-btn" disabled={!input.trim()}>
+            <Send size={14} />
+            <span>Transmit</span>
+          </button>
+        </div>
       </form>
     </HudPanel>
   );
