@@ -48,7 +48,7 @@ async def request(method, path, **kwargs):
 
 async def registry_data():
     token = _token()
-    ws = await websockets.connect(os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket"))
+    ws = await websockets.connect(os.getenv("JARVIS_HA_WS_URL", "ws://supervisor/core/websocket"), max_size=20 * 1024 * 1024)
     try:
         greeting = json.loads(await ws.recv())
         if greeting.get("type") != "auth_required":
@@ -98,6 +98,9 @@ async def get_context():
             "state": row.get("state"),
             "area_id": area_id,
             "area": areas.get(area_id),
+            "device_name": device.get("name_by_user") or device.get("name"),
+            "manufacturer": device.get("manufacturer"),
+            "model": device.get("model"),
             "unit": attrs.get("unit_of_measurement"),
             "temperature": attrs.get("current_temperature"),
             "target_temperature": attrs.get("temperature"),
@@ -112,16 +115,28 @@ async def propose_action(domain, service, entity_id, service_data=None):
     if not isinstance(entity_id, str) or not entity_id.startswith(domain + "."):
         raise HomeAssistantError("A valid target entity is required.")
     data = dict(service_data or {})
-    data["entity_id"] = entity_id
+    allowed_fields = set()
     if domain == "climate" and service == "set_temperature":
+        allowed_fields = {"temperature"}
         temperature = data.get("temperature")
         if not isinstance(temperature, (int, float)) or not 5 <= float(temperature) <= 30:
             raise HomeAssistantError("Climate target must be between 5°C and 30°C.")
+    elif domain == "climate" and service == "set_hvac_mode":
+        allowed_fields = {"hvac_mode"}
+        if data.get("hvac_mode") not in {"off", "heat", "cool", "auto", "heat_cool", "dry", "fan_only"}:
+            raise HomeAssistantError("That HVAC mode is not supported.")
+    if set(data) - allowed_fields:
+        raise HomeAssistantError("The requested service data contains unsupported fields.")
+    current_states = {row.get("entity_id"): row for row in await states()}
+    current = current_states.get(entity_id)
+    if not current:
+        raise HomeAssistantError("That Home Assistant entity does not exist.")
+    data["entity_id"] = entity_id
     pending_id = str(uuid.uuid4())
     needs_confirmation = domain in CONSEQUENTIAL or (domain == "light" and service == "turn_off")
     item = {
         "id": pending_id, "domain": domain, "service": service,
-        "entity_id": entity_id, "service_data": data,
+        "entity_id": entity_id, "name": (current.get("attributes") or {}).get("friendly_name", entity_id), "service_data": data,
         "requires_confirmation": needs_confirmation,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -138,11 +153,25 @@ async def execute_action(item):
     rows = await states()
     targets = {row["entity_id"]: row for row in rows if row.get("entity_id") == item["entity_id"]}
     result = targets.get(item["entity_id"])
+    attrs = result.get("attributes", {}) if result else {}
+    verified = False
+    if result:
+        if service == "turn_on" and domain in {"light", "switch", "climate"}:
+            verified = result.get("state") == "on" or (domain == "climate" and result.get("state") not in {"off", "unavailable", "unknown"})
+        elif service == "turn_off":
+            verified = result.get("state") == "off"
+        elif service == "toggle":
+            verified = result.get("state") in {"on", "off"}
+        elif service == "set_temperature":
+            verified = abs(float(attrs.get("temperature", -999)) - float(item["service_data"]["temperature"])) < 0.2
+        elif service == "set_hvac_mode":
+            verified = attrs.get("hvac_mode") == item["service_data"]["hvac_mode"]
     return {
-        "status": "executed" if result else "submitted_unverified",
+        "status": "executed" if verified else "submitted_unverified",
+        "verified": verified,
         "entity_id": item["entity_id"],
         "state": result.get("state") if result else None,
-        "attributes": result.get("attributes", {}) if result else {},
+        "attributes": attrs,
     }
 
 
@@ -150,6 +179,9 @@ async def confirm_action(action_id, approved):
     item = PENDING.pop(action_id, None)
     if not item:
         raise HomeAssistantError("That confirmation has expired or no longer exists.")
+    created = datetime.fromisoformat(item["created_at"])
+    if (datetime.now(timezone.utc) - created).total_seconds() > 120:
+        raise HomeAssistantError("That confirmation expired after two minutes. Please request the action again.")
     if not approved:
         return {"status": "cancelled", "entity_id": item["entity_id"]}
     return await execute_action(item)
