@@ -24,7 +24,10 @@ def _token():
 
 
 async def _connect():
-    ws = await websockets.connect(_ws_url(), max_size=20 * 1024 * 1024)
+    try:
+        ws = await websockets.connect(_ws_url(), max_size=20 * 1024 * 1024)
+    except (OSError, websockets.WebSocketException) as exc:
+        raise AssistVoiceError("Could not connect to the Home Assistant Assist pipeline.") from exc
     greeting = json.loads(await ws.recv())
     if greeting.get("type") != "auth_required":
         await ws.close()
@@ -89,6 +92,8 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
         if not transcript:
             raise AssistVoiceError("Whisper did not recognise any speech.")
         return transcript
+    except (OSError, websockets.WebSocketException, json.JSONDecodeError) as exc:
+        raise AssistVoiceError("The Home Assistant speech recognition stream failed.") from exc
     finally:
         await ws.close()
 
@@ -126,5 +131,7 @@ async def speak(text: str) -> tuple[bytes, str]:
             response = await client.get(url, params={"token": output["token"]})
             response.raise_for_status()
             return response.content, output.get("mime_type", "audio/ogg")
+    except (OSError, websockets.WebSocketException, httpx.HTTPError, json.JSONDecodeError) as exc:
+        raise AssistVoiceError("The Home Assistant speech generation or audio download failed.") from exc
     finally:
         await ws.close()
