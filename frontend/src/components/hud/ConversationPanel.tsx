@@ -98,7 +98,7 @@ export function ConversationPanel() {
         ))}
       </div>
 
-      <form className="chat-input-row" onSubmit={handleSubmit}>
+      <form className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`} onSubmit={handleSubmit}>
         <select
           aria-label="JARVIS AI provider"
           className="hud-select"
@@ -109,7 +109,7 @@ export function ConversationPanel() {
           <option value="local">LOCAL OLLAMA</option>
           <option value="cloud">OPENROUTER</option>
         </select>
-        {provider !== 'local' && (
+        {provider === 'cloud' && (
           <select
             aria-label="OpenRouter model"
             className="hud-select"
