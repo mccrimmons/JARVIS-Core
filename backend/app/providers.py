@@ -18,8 +18,8 @@ async def ollama_models():
 
 async def ollama_chat(messages, model=None):
     options = get_options()
-    base = str(options.get("ollama_base_url", "")).rstrip("/")
-    selected = model or options.get("ollama_model")
+    base = str(options.get("ollama_base_url", "") or "").strip().rstrip("/")
+    selected = str(model or options.get("ollama_model") or "").strip()
     if not base or not selected:
         raise ProviderError("Local Ollama is not configured. Set its base URL and model in the JARVIS app options.")
     try:
