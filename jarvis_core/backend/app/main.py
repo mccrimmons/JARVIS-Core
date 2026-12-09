@@ -118,7 +118,7 @@ async def process_chat(req):
     try:
         entities_for_action = await ha.get_context()
         command = req.content.strip().lower()
-        action_match = re.match(r"^(?:please\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(.+?)(?:\s+to\s+(\\d+(?:\.\\d+)?))?(?:\s+degrees?)?$", command)
+        action_match = re.match(r"^(?:please\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
         if action_match:
             verb, target, number = action_match.groups()
             candidates = [item for item in entities_for_action
@@ -166,7 +166,7 @@ async def process_chat(req):
         snapshot = json.dumps(entities, ensure_ascii=False)
         messages.append({"role": "system", "content": (
             "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
-            "\\nUse this data to answer questions about rooms, devices and current states. "
+            "\nUse this data to answer questions about rooms, devices and current states. "
             "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
         )})
     except ha.HomeAssistantError as exc:
