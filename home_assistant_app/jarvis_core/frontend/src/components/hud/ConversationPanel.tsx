@@ -99,6 +99,7 @@ export function ConversationPanel() {
       </div>
 
       <form className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`} onSubmit={handleSubmit}>
+        <div className="chat-provider-controls">
         <select
           aria-label="JARVIS AI provider"
           className="hud-select"
@@ -123,6 +124,7 @@ export function ConversationPanel() {
             ))}
           </select>
         )}
+        </div>
         <input
           type="text"
           className="chat-input"
