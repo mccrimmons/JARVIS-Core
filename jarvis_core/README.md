@@ -10,7 +10,9 @@ Install this app from the JARVIS Core repository through Home Assistant Apps. Co
 
 Version 0.2.0 enables the Home Assistant API proxy with `homeassistant_api: true`. This gives the app's Supervisor token administrator-level access to Home Assistant's Core API. Treat the app as a privileged integration and do not expose it outside Home Assistant.
 
-JARVIS reads live states for supported entities and supplies a bounded snapshot to the AI provider. The guarded action API currently permits only:
+JARVIS reads live states for supported entities and supplies the live snapshot only to the local Ollama provider. The OpenRouter provider receives no live Home Assistant entity snapshot and excludes local-only assistant replies from its conversation history. If cloud generation fails and the request falls back to the local provider, only the local provider receives Home Assistant context.
+
+The guarded action API currently permits only:
 - lights: turn on, turn off, toggle
 - switches: turn on, turn off, toggle
 - scenes: activate
@@ -20,9 +22,9 @@ Switch and climate operations, and light turn-off operations, require an explici
 
 ## Security and limitations
 
-The allowlist and confirmation flow are application safeguards, not a separate Home Assistant permission boundary. Anyone able to compromise the app backend could potentially use its Home Assistant API permission. Keep the app updated and restrict access to the Home Assistant interface.
+The Supervisor token is privileged and is not a per-service scoped token. The allowlist and confirmation flow are application safeguards, not a separate Home Assistant permission boundary. Anyone able to compromise the app backend could potentially use its Home Assistant API permission. Keep the app updated, use authenticated Home Assistant Ingress, never publish or forward port 8000, and do not expose the app container to untrusted clients.
 
-The backend verifies the entity state after a service call and reports whether it was verified. A submitted service call is not described as successful unless a resulting state can be read.
+Pending confirmations are stored in the app's SQLite database, expire after two minutes and are consumed once. Device-state verification polls for the expected result for up to five seconds. Toggle verification requires a change from the recorded prior state. Scenes and devices that do not report an expected state are reported as submitted but unverified.
 
 ## Voice
 
