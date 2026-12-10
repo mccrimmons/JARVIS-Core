@@ -249,7 +249,7 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     })
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_temperature_context", one_context)
+    monkeypatch.setattr(main.ha, "get_context", one_context)
     monkeypatch.setattr(main, "ollama_chat", answer_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -319,7 +319,7 @@ def test_failed_local_turn_is_removed_from_history(monkeypatch):
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "delete_message", lambda message_id: deleted.append(message_id))
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_temperature_context", fake_context)
+    monkeypatch.setattr(main.ha, "get_context", fake_context)
     monkeypatch.setattr(main, "ollama_chat", fail_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -394,7 +394,7 @@ def test_temperature_question_uses_room_aware_context(monkeypatch):
     async def no_broadcast(_event):
         return None
     async def answer_local(messages, model):
-        assert "Blair's Bedroom" in str(messages)
+        assert "sensor.blairs_bedroom_temperature" in str(messages)
         return "Blair's bedroom is 19.2°C.", "test-local-model"
     monkeypatch.setattr(main, "get_options", lambda: {
         "history_limit": 12,
