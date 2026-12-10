@@ -1,50 +1,50 @@
 name: JARVIS Core 0.2.0 checks
 
 on:
-  push:
-    branches:
-      - release/jarvis-core-0.2.0
   pull_request:
     branches:
       - main
 
 jobs:
-  backend:
+  validate:
+    name: Backend, frontend and container validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
       - name: Compile backend
         run: python -m compileall -q jarvis_core/backend/app
+
       - name: Install backend requirements and test runner
         run: pip install -r jarvis_core/backend/requirements.txt pytest
+
       - name: Run backend safety tests
         env:
           PYTHONPATH: jarvis_core/backend
         run: pytest -q jarvis_core/backend/tests
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: jarvis_core/frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: jarvis_core/frontend/package-lock.json
-      - run: npm ci
-      - run: npm run build
 
-  container:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - name: Install frontend dependencies
+        working-directory: jarvis_core/frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: jarvis_core/frontend
+        run: npm run build
+
       - name: Verify release mirrors
         run: python scripts/check_release_mirrors.py
+
       - name: Build Home Assistant app image
         run: docker build --tag jarvis-core:0.2.0 ./jarvis_core
-
