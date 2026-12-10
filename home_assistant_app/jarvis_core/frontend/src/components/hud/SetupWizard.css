@@ -56,3 +56,6 @@
   .setup-refresh, .setup-done { flex: 1; justify-content: center; }
   .setup-state { display: none; }
 }
+
+.setup-optional { margin-left: 6px; color: var(--text-muted); font: 8px var(--font-mono); font-style: normal; letter-spacing: .08em; }
+.setup-check-copy em { vertical-align: middle; }
