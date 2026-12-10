@@ -56,6 +56,20 @@ def provider_is_configured(provider, options, local_model=None, cloud_model=None
     )
 
 
+def requires_ha_context(message):
+    text = message.lower()
+    # Explicitly saying not to use HA must not trigger a live context lookup.
+    if re.search(r"\b(?:do not|don't|dont)\s+(?:use|access|check|query)\s+(?:home assistant|ha)\b", text):
+        return False
+    local_terms = (
+        "home assistant", "lights", "light ", "switch", "socket", "plug",
+        "temperature", "thermostat", "door", "gate", "window", "washing machine",
+        "dishwasher", "garden", "rain", "sensor", "automation", "script", "scene",
+        "turn on", "turn off",
+    )
+    return any(term in text for term in local_terms)
+
+
 def route_provider(requested, message, options):
     if requested in ("local", "cloud"):
         return requested
@@ -80,7 +94,10 @@ async def generate_with_fallback(req, messages_by_provider, options):
     primary = route_provider(req.provider, req.content, options)
     secondary = "cloud" if primary == "local" else "local"
     attempts = [primary]
-    if provider_is_configured(secondary, options, req.local_model, req.cloud_model):
+    # HA-context requests must fail locally. The cloud provider has no live HA
+    # snapshot, and retrying there would produce a misleading answer.
+    local_ha_request = primary == "local" and requires_ha_context(req.content)
+    if not local_ha_request and provider_is_configured(secondary, options, req.local_model, req.cloud_model):
         attempts.append(secondary)
 
     failures = []
@@ -115,50 +132,61 @@ async def process_chat(req):
     add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
     history = recent_messages(cid, provider=selected, limit=history_limit)
 
-    # Deterministic, allowlisted command path. The model cannot invent service calls.
-    try:
-        entities_for_action = await ha.get_context()
-        command = req.content.strip().lower()
-        action_match = re.match(r"^(?:(?:please|can you|could you|would you)\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(?:the\s+)?(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
-        if action_match:
-            verb, target, number = action_match.groups()
-            candidates = [item for item in entities_for_action
-                if target in item["name"].lower() or target == item["entity_id"].lower() or (item.get("area") and item["area"].lower() in target and (("light" in target and item["domain"] == "light") or ("switch" in target and item["domain"] == "switch") or ("climate" in target and item["domain"] == "climate") or ("scene" in target and item["domain"] == "scene")))]
-            if len(candidates) == 1:
-                entity = candidates[0]
-                domain = entity["domain"]
-                service = None
-                service_data = {}
-                if verb in ("turn on", "switch on") and domain in ("light", "switch", "climate"):
-                    service = "turn_on"
-                elif verb in ("turn off", "switch off") and domain in ("light", "switch", "climate"):
-                    service = "turn_off"
-                elif verb == "toggle" and domain in ("light", "switch"):
-                    service = "toggle"
-                elif verb == "activate" and domain == "scene":
-                    service = "turn_on"
-                elif verb == "set" and number and domain == "climate":
-                    service = "set_temperature"
-                    service_data["temperature"] = float(number)
-                if service:
-                    outcome = await ha.propose_action(domain, service, entity["entity_id"], service_data)
-                    if outcome["status"] == "confirmation_required":
-                        await broadcast(event("ha.confirmation", outcome["action"]))
-                        answer = f"I can {service.replace('_', ' ')} {entity['name']}. Please confirm the action."
-                    else:
-                        answer = f"Action submitted for {entity['name']}. Current state: {outcome.get('state') or 'not yet verified'}."
-                    mid = str(uuid.uuid4())
-                    add_message(cid, "assistant", answer, "home_assistant", mid)
-                    await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
-                    return {"id":mid,"content":answer,"provider":"home_assistant","model":"guarded-action","fallback_used":False,"conversation_id":cid}
-            elif len(candidates) > 1:
-                answer = "I found more than one matching device: " + ", ".join(item["name"] for item in candidates[:8]) + ". Which one did you mean?"
+    # Resolve guarded actions deterministically. Fetch live HA context only when
+    # the request actually needs it, then reuse that snapshot for the local prompt.
+    command = req.content.strip().lower()
+    action_match = re.match(r"^(?:(?:please|can you|could you|would you)\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(?:the\s+)?(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
+    needs_ha_context = bool(action_match) or (selected == "local" and requires_ha_context(req.content))
+    entities_for_action = None
+    context_error = None
+
+    if needs_ha_context:
+        try:
+            entities_for_action = await ha.get_context()
+        except ha.HomeAssistantError as exc:
+            context_error = str(exc)
+            log.warning("Home Assistant context retrieval unavailable: %s", exc)
+
+    if action_match and entities_for_action is not None:
+        verb, target, number = action_match.groups()
+        candidates = [item for item in entities_for_action
+            if target in item["name"].lower() or target == item["entity_id"].lower() or (item.get("area") and item["area"].lower() in target and (("light" in target and item["domain"] == "light") or ("switch" in target and item["domain"] == "switch") or ("climate" in target and item["domain"] == "climate") or ("scene" in target and item["domain"] == "scene")))]
+        if len(candidates) == 1:
+            entity = candidates[0]
+            domain = entity["domain"]
+            service = None
+            service_data = {}
+            if verb in ("turn on", "switch on") and domain in ("light", "switch", "climate"):
+                service = "turn_on"
+            elif verb in ("turn off", "switch off") and domain in ("light", "switch", "climate"):
+                service = "turn_off"
+            elif verb == "toggle" and domain in ("light", "switch"):
+                service = "toggle"
+            elif verb == "activate" and domain == "scene":
+                service = "turn_on"
+            elif verb == "set" and number and domain == "climate":
+                service = "set_temperature"
+                service_data["temperature"] = float(number)
+            if service:
+                outcome = await ha.propose_action(domain, service, entity["entity_id"], service_data)
+                if outcome["status"] == "confirmation_required":
+                    await broadcast(event("ha.confirmation", outcome["action"]))
+                    answer = f"I can {service.replace('_', ' ')} {entity['name']}. Please confirm the action."
+                else:
+                    answer = f"Action submitted for {entity['name']}. Current state: {outcome.get('state') or 'not yet verified'}."
                 mid = str(uuid.uuid4())
                 add_message(cid, "assistant", answer, "home_assistant", mid)
                 await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
-                return {"id":mid,"content":answer,"provider":"home_assistant","model":"entity-resolver","fallback_used":False,"conversation_id":cid}
-    except ha.HomeAssistantError as exc:
-        log.warning("Home Assistant action resolution unavailable: %s", exc)
+                return {"id":mid,"content":answer,"provider":"home_assistant","model":"guarded-action","fallback_used":False,"conversation_id":cid}
+        elif len(candidates) > 1:
+            answer = "I found more than one matching device: " + ", ".join(item["name"] for item in candidates[:8]) + ". Which one did you mean?"
+            mid = str(uuid.uuid4())
+            add_message(cid, "assistant", answer, "home_assistant", mid)
+            await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
+            return {"id":mid,"content":answer,"provider":"home_assistant","model":"entity-resolver","fallback_used":False,"conversation_id":cid}
+
+    if needs_ha_context and entities_for_action is None:
+        raise HTTPException(status_code=503, detail=f"Home Assistant context is required but unavailable: {context_error or 'no context returned'}")
 
     system_prompt = str(options.get("system_prompt", "")).strip()
     base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
@@ -166,16 +194,13 @@ async def process_chat(req):
     local_history = recent_messages(cid, provider="local", limit=history_limit)
     cloud_messages = base_messages + cloud_history
     local_messages = list(base_messages)
-    try:
-        entities = await ha.get_context()
-        snapshot = json.dumps(entities, ensure_ascii=False)
+    if entities_for_action is not None:
+        snapshot = json.dumps(entities_for_action, ensure_ascii=False)
         local_messages.append({"role": "system", "content": (
             "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
             "\nUse this data to answer questions about rooms, devices and current states. "
             "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
         )})
-    except ha.HomeAssistantError as exc:
-        await broadcast(event("timeline.log", {"domainId":"integrations","title":"Home Assistant unavailable","detail":str(exc)}))
     local_messages += local_history
     messages_by_provider = {"local": local_messages, "cloud": cloud_messages}
 
