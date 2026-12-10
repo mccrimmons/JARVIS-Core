@@ -134,9 +134,7 @@ async def process_chat(req):
 
     if needs_ha_context:
         try:
-            entities_for_action = (await ha.get_temperature_context()
-                if selected == "local" and is_temperature_question(req.content) and not action_match
-                else await ha.get_context())
+            entities_for_action = await ha.get_context()
         except ha.HomeAssistantError as exc:
             context_error = str(exc)
             log.warning("Home Assistant context retrieval unavailable: %s", exc)
