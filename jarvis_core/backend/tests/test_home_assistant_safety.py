@@ -249,7 +249,7 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     })
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_context", one_context)
+    monkeypatch.setattr(main.ha, "get_context_for_prompt", one_context)
     monkeypatch.setattr(main, "ollama_chat", answer_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -319,7 +319,7 @@ def test_failed_local_turn_is_removed_from_history(monkeypatch):
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "delete_message", lambda message_id: deleted.append(message_id))
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_context", fake_context)
+    monkeypatch.setattr(main.ha, "get_context_for_prompt", fake_context)
     monkeypatch.setattr(main, "ollama_chat", fail_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -382,8 +382,8 @@ def test_household_language_routes_to_local_ha_context(prompt):
 
 def test_temperature_question_uses_room_aware_context(monkeypatch):
     calls = []
-    async def fake_context():
-        calls.append("full_context")
+    async def fake_context_for_prompt(message):
+        calls.append(message)
         return [{
             "entity_id": "sensor.blairs_bedroom_temperature",
             "name": "Blair's Bedroom Temperature",
@@ -403,7 +403,7 @@ def test_temperature_question_uses_room_aware_context(monkeypatch):
     })
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_context", fake_context)
+    monkeypatch.setattr(main.ha, "get_context_for_prompt", fake_context_for_prompt)
     monkeypatch.setattr(main, "ollama_chat", answer_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -412,4 +412,4 @@ def test_temperature_question_uses_room_aware_context(monkeypatch):
         provider="auto",
     )))
     assert result["provider"] == "local"
-    assert calls == ["full_context"]
+    assert calls == ["whats the current temp in Blairs bedroom?"]
