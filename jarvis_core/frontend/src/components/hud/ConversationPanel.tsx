@@ -49,7 +49,7 @@ function resampleToPcm16(input: Float32Array, sourceRate: number, targetRate = 1
 
 
 export function ConversationPanel() {
-  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction, setVoicePipelineState } = useJarvisStore();
+  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction, setVoicePipelineState, reportVoiceError } = useJarvisStore();
   const { messages, voice, backend } = state;
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
@@ -110,8 +110,7 @@ export function ConversationPanel() {
         silentOutput.connect(context.destination);
         stopTimer = setTimeout(() => { if (active) toggleMic(); }, maxRecordingSeconds * 1000);
       } catch (error) {
-        setVoicePipelineState('idle');
-        sendMessage('Microphone unavailable: ' + (error instanceof Error ? error.message : 'permission denied'));
+        reportVoiceError(error instanceof Error ? error.message : 'Microphone permission was denied.');
       }
     };
     void start();
@@ -125,19 +124,51 @@ export function ConversationPanel() {
       if (context) void context.close();
       if (capturedSamples) {
         setVoicePipelineState('processing');
-        const input = new Float32Array(capturedSamples);
-        let inputOffset = 0;
-        for (const chunk of chunks) {
-          input.set(chunk, inputOffset);
-          inputOffset += chunk.length;
+        try {
+          const input = new Float32Array(capturedSamples);
+          let inputOffset = 0;
+          for (const chunk of chunks) {
+            input.set(chunk, inputOffset);
+            inputOffset += chunk.length;
+          }
+          const pcm = resampleToPcm16(input, rate);
+          if (pcm.length === 0) throw new Error('The microphone recording was too short to process.');
+          const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 120000);
+          fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: pcm.buffer as ArrayBuffer,
+            signal: controller.signal,
+          })
+            .then(async (response) => {
+              if (response.ok) return response.json();
+              const body = await response.text();
+              let detail = body;
+              try {
+                const parsed = JSON.parse(body) as { detail?: string };
+                detail = parsed.detail || body;
+              } catch {
+                // Preserve plain-text errors returned by a proxy or older backend.
+              }
+              throw new Error(detail || 'Speech recognition failed.');
+            })
+            .then((result: { text?: string }) => {
+              const transcript = result.text?.trim();
+              if (!transcript) throw new Error('Whisper returned an empty transcript.');
+              sendMessage(transcript, provider, cloudModel || undefined);
+              setVoicePipelineState('idle');
+            })
+            .catch((error: unknown) => {
+              reportVoiceError(error instanceof Error && error.name === 'AbortError'
+                ? 'Speech recognition timed out. Please try again.'
+                : error instanceof Error ? error.message : 'Speech recognition failed.');
+            })
+            .finally(() => clearTimeout(timeout));
+        } catch (error) {
+          reportVoiceError(error instanceof Error ? error.message : 'The microphone recording could not be processed.');
         }
-        const pcm = resampleToPcm16(input, rate);
-        const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
-        fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer as ArrayBuffer })
-          .then((response) => response.ok ? response.json() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech recognition failed'))))
-          .then((result: { text: string }) => sendMessage(result.text, provider, cloudModel || undefined))
-          .catch((error) => sendMessage('Voice input failed: ' + (error instanceof Error ? error.message : 'unknown error')))
-          .finally(() => setVoicePipelineState('idle'));
       }
     };
   }, [voice.micActive]);
@@ -205,7 +236,10 @@ export function ConversationPanel() {
           if (active) setVoicePipelineState('idle');
         };
         audio.onended = finishPlayback;
-        audio.onerror = finishPlayback;
+        audio.onerror = () => {
+          releaseAudio(audio, audioUrl);
+          if (active) reportVoiceError('The speech audio could not be played.');
+        };
 
         void audio.play()
           .then(() => {
@@ -213,13 +247,14 @@ export function ConversationPanel() {
           })
           .catch((error: unknown) => {
             if (!active) return;
-            finishPlayback();
+            releaseAudio(audio, audioUrl);
+            reportVoiceError('Speech playback could not start. Check browser audio permissions and try again.');
             console.warn('JARVIS speech playback could not start:', error);
           });
       })
       .catch((error: unknown) => {
         if (!active || (error instanceof Error && error.name === 'AbortError')) return;
-        setVoicePipelineState('idle');
+        reportVoiceError(error instanceof Error ? error.message : 'Speech output failed.');
         console.warn('JARVIS speech output failed:', error);
       });
 

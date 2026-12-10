@@ -127,7 +127,7 @@ export interface BackendConnectionStatus {
 export interface VoiceControlState {
   micActive: boolean;
   ttsEnabled: boolean;
-  pipelineState: 'idle' | 'listening' | 'processing' | 'speaking';
+  pipelineState: 'idle' | 'listening' | 'processing' | 'speaking' | 'error';
   backendReady: boolean;
 }
 

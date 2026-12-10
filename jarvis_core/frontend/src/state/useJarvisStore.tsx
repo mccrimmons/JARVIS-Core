@@ -396,6 +396,7 @@ interface JarvisContextValue {
   reportClientFps: (fps: number) => void;
   confirmHaAction: (actionId: string, approved: boolean) => void;
   setVoicePipelineState: (pipelineState: VoiceControlState['pipelineState']) => void;
+  reportVoiceError: (message: string) => void;
 }
 
 const JarvisContext = createContext<JarvisContextValue | null>(null);
@@ -602,6 +603,20 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     dispatch({ type: 'SET_VOICE', patch: { pipelineState } });
   }, []);
 
+  const reportVoiceError = useCallback((message: string) => {
+    dispatch({ type: 'SET_VOICE', patch: { micActive: false, pipelineState: 'error' } });
+    activityEngine.emit({
+      type: 'chat.message',
+      timestamp: Date.now(),
+      source: state.backend.mode,
+      payload: {
+        id: `voice-error-${Date.now()}`,
+        role: 'system',
+        content: `Voice error: ${message}`,
+      },
+    });
+  }, [state.backend.mode]);
+
   const confirmHaAction = useCallback((actionId: string, approved: boolean) => {
     wsClientRef.current?.send({ type: 'ha.confirm', action_id: actionId, approved });
   }, []);
@@ -627,6 +642,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       reportClientFps,
       confirmHaAction,
       setVoicePipelineState,
+      reportVoiceError,
     }),
     [
       state,
@@ -644,6 +660,7 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       reportClientFps,
       confirmHaAction,
       setVoicePipelineState,
+      reportVoiceError,
     ]
   );
 
