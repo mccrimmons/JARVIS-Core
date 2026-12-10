@@ -3,6 +3,51 @@ import { Mic, MicOff, Send, Volume2, VolumeX } from 'lucide-react';
 import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
+function resampleToPcm16(input: Float32Array, sourceRate: number, targetRate = 16000): Int16Array {
+  if (!Number.isFinite(sourceRate) || sourceRate <= 0 || !Number.isFinite(targetRate) || targetRate <= 0) {
+    throw new Error('Invalid audio sample rate');
+  }
+  if (input.length === 0) return new Int16Array(0);
+
+  const ratio = sourceRate / targetRate;
+  const outputLength = Math.floor(input.length / ratio);
+  const output = new Int16Array(outputLength);
+
+  // A windowed-sinc low-pass filter removes frequencies that would alias
+  // when reducing the microphone stream to the 16 kHz Assist input rate.
+  const cutoff = Math.min(1, targetRate / sourceRate);
+  const radius = 16 / cutoff;
+  const sinc = (value: number) => {
+    if (Math.abs(value) < 1e-8) return 1;
+    const angle = Math.PI * value;
+    return Math.sin(angle) / angle;
+  };
+
+  for (let i = 0; i < outputLength; i++) {
+    const centre = i * ratio;
+    const first = Math.max(0, Math.ceil(centre - radius));
+    const last = Math.min(input.length - 1, Math.floor(centre + radius));
+    let weighted = 0;
+    let weightTotal = 0;
+
+    for (let sampleIndex = first; sampleIndex <= last; sampleIndex++) {
+      const distance = sampleIndex - centre;
+      const windowPosition = distance / radius;
+      const window = 0.5 * (1 + Math.cos(Math.PI * windowPosition));
+      const weight = cutoff * sinc(cutoff * distance) * window;
+      weighted += input[sampleIndex] * weight;
+      weightTotal += weight;
+    }
+
+    const sample = weightTotal === 0 ? 0 : weighted / weightTotal;
+    const clipped = Math.max(-1, Math.min(1, sample));
+    output[i] = Math.round(clipped * (clipped < 0 ? 32768 : 32767));
+  }
+
+  return output;
+}
+
+
 export function ConversationPanel() {
   const { state, sendMessage, toggleMic, toggleTts, confirmHaAction, setVoicePipelineState } = useJarvisStore();
   const { messages, voice, backend } = state;
@@ -35,6 +80,7 @@ export function ConversationPanel() {
     let stream: MediaStream | null = null;
     let context: AudioContext | null = null;
     let processor: ScriptProcessorNode | null = null;
+    let silentOutput: GainNode | null = null;
     let stopTimer: ReturnType<typeof setTimeout> | null = null;
     const chunks: Float32Array[] = [];
     let capturedSamples = 0;
@@ -57,7 +103,11 @@ export function ConversationPanel() {
           if (capturedSamples >= maxSamples) toggleMic();
         };
         source.connect(processor);
-        processor.connect(context.destination);
+        // Keep ScriptProcessor active without routing live microphone audio to the speakers.
+        silentOutput = context.createGain();
+        silentOutput.gain.value = 0;
+        processor.connect(silentOutput);
+        silentOutput.connect(context.destination);
         stopTimer = setTimeout(() => { if (active) toggleMic(); }, maxRecordingSeconds * 1000);
       } catch (error) {
         setVoicePipelineState('idle');
@@ -69,6 +119,7 @@ export function ConversationPanel() {
       active = false;
       if (stopTimer) clearTimeout(stopTimer);
       if (processor) { processor.disconnect(); processor.onaudioprocess = null; }
+      if (silentOutput) silentOutput.disconnect();
       if (stream) stream.getTracks().forEach((track) => track.stop());
       const rate = context?.sampleRate ?? 48000;
       if (context) void context.close();
@@ -80,12 +131,7 @@ export function ConversationPanel() {
           input.set(chunk, inputOffset);
           inputOffset += chunk.length;
         }
-        const ratio = rate / 16000;
-        const pcm = new Int16Array(Math.floor(input.length / ratio));
-        for (let i = 0; i < pcm.length; i++) {
-          const sample = input[Math.floor(i * ratio)] ?? 0;
-          pcm[i] = Math.max(-1, Math.min(1, sample)) * (sample < 0 ? 32768 : 32767);
-        }
+        const pcm = resampleToPcm16(input, rate);
         const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
         fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer as ArrayBuffer })
           .then((response) => response.ok ? response.json() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech recognition failed'))))
