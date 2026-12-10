@@ -249,7 +249,7 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     })
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_context", one_context)
+    monkeypatch.setattr(main.ha, "get_temperature_context", one_context)
     monkeypatch.setattr(main, "ollama_chat", answer_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -261,3 +261,70 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     assert result["provider"] == "local"
     assert calls == 1
     assert "sensor.kitchen_temperature" in str(captured["messages"])
+
+
+
+def test_temperature_context_uses_states_without_registry_lookup(monkeypatch):
+    async def fake_states():
+        return [
+            {"entity_id": "sensor.kitchen_temperature", "state": "19.4",
+             "attributes": {"friendly_name": "Kitchen temperature", "device_class": "temperature", "unit_of_measurement": "°C"}},
+            {"entity_id": "sensor.humidity", "state": "52",
+             "attributes": {"friendly_name": "Humidity", "device_class": "humidity", "unit_of_measurement": "%"}},
+            {"entity_id": "climate.lounge", "state": "heat",
+             "attributes": {"friendly_name": "Lounge thermostat", "current_temperature": 20.1, "temperature": 21, "temperature_unit": "°C"}},
+        ]
+
+    monkeypatch.setattr(ha, "states", fake_states)
+    result = run(ha.get_temperature_context())
+    assert [item["entity_id"] for item in result] == [
+        "sensor.kitchen_temperature", "climate.lounge"
+    ]
+    assert result[0]["state"] == "19.4"
+    assert result[1]["temperature"] == 20.1
+
+
+def test_provider_histories_are_isolated(monkeypatch, tmp_path):
+    from app import store
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "history.sqlite3")
+    store.add_message("default", "user", "What is the kitchen temperature?", "local", "local-user")
+    store.add_message("default", "assistant", "Kitchen is 19 degrees.", "local", "local-assistant")
+    store.add_message("default", "assistant", "Action confirmation.", "home_assistant", "ha-assistant")
+    store.add_message("default", "user", "Explain photosynthesis.", "cloud", "cloud-user")
+    store.add_message("default", "assistant", "Plants convert light to energy.", "cloud", "cloud-assistant")
+
+    cloud = store.recent_messages("default", provider="cloud")
+    local = store.recent_messages("default", provider="local")
+    assert [item["content"] for item in cloud] == [
+        "Explain photosynthesis.", "Plants convert light to energy."
+    ]
+    assert [item["content"] for item in local] == [
+        "What is the kitchen temperature?", "Kitchen is 19 degrees.", "Action confirmation."
+    ]
+
+
+def test_failed_local_turn_is_removed_from_history(monkeypatch):
+    deleted = []
+    async def no_broadcast(_event):
+        return None
+    async def fake_context():
+        return [{"entity_id": "sensor.kitchen_temperature", "name": "Kitchen", "state": "19", "unit": "°C"}]
+    async def fail_local(messages, model):
+        raise main.ProviderError("Ollama timed out")
+    monkeypatch.setattr(main, "get_options", lambda: {
+        "history_limit": 12, "ollama_base_url": "http://ollama.local:11434",
+        "ollama_model": "test-local-model",
+    })
+    monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "delete_message", lambda message_id: deleted.append(message_id))
+    monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
+    monkeypatch.setattr(main.ha, "get_temperature_context", fake_context)
+    monkeypatch.setattr(main, "ollama_chat", fail_local)
+    monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "broadcast", no_broadcast)
+    with pytest.raises(main.HTTPException, match="Ollama timed out"):
+        run(main.process_chat(main.ChatPrompt(
+            content="What is the current temperature in the house?", provider="local"
+        )))
+    assert len(deleted) == 1

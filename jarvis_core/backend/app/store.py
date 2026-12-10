@@ -25,12 +25,20 @@ def add_message(conversation_id, role, content, provider, message_id):
                    (message_id, conversation_id, role, content, provider, now))
     return now
 
+def delete_message(message_id):
+    """Remove a user turn when generation fails so it cannot poison later prompts."""
+    with connect() as db:
+        db.execute("DELETE FROM messages WHERE id=?", (message_id,))
+
+
 def recent_messages(conversation_id, provider=None, limit=12):
     """Return chronological history, excluding local-only assistant replies from cloud."""
     query = "SELECT role, content FROM messages WHERE conversation_id=?"
     params = [conversation_id]
     if provider == "cloud":
-        query += " AND NOT (role='assistant' AND provider IN ('local', 'home_assistant'))"
+        query += " AND provider='cloud'"
+    elif provider == "local":
+        query += " AND provider IN ('local', 'home_assistant')"
     query += " ORDER BY created_at DESC LIMIT ?"
     params.append(limit)
     with connect() as db:
