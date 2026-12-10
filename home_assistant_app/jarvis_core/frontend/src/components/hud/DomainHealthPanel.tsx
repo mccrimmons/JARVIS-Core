@@ -4,7 +4,7 @@ import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
 export function DomainHealthPanel() {
-  const { state, pingDomain } = useJarvisStore();
+  const { state, pingDomain, selectDomain } = useJarvisStore();
   const { domains, selectedDomainId, backend } = state;
 
   const selectedConfig = selectedDomainId
@@ -14,7 +14,7 @@ export function DomainHealthPanel() {
   return (
     <HudPanel
       title="Neural Domains"
-      subtitle="6-Cluster Health & Routing State"
+      subtitle={backend.mode === 'live' ? 'Live backend event telemetry' : 'Simulation / routing state'}
       badge={backend.mode}
       className="panel-domains"
     >
@@ -29,7 +29,7 @@ export function DomainHealthPanel() {
             <button
               key={domain.id}
               type="button"
-              onClick={() => pingDomain(domain.id)}
+              onClick={() => backend.mode === 'live' ? selectDomain(domain.id) : pingDomain(domain.id)}
               className={`domain-card ${isSelected ? 'is-selected' : ''} ${isActive ? 'is-active' : ''}`}
               style={{ '--domain-color': domain.color } as React.CSSProperties}
             >
@@ -55,10 +55,10 @@ export function DomainHealthPanel() {
 
               <div className="domain-card-meta">
                 <span className="domain-task-text">
-                  {rt.currentTask ?? domain.responsibilities.join(' · ')}
+                  {rt.currentTask ?? (backend.mode === 'live' ? 'No live activity recorded' : domain.responsibilities.join(' · '))}
                 </span>
-                <span className="domain-ping-hint">
-                  <Radio size={11} />
+                <span className="domain-ping-hint" title={rt.source === 'live' ? 'Live backend event' : 'Simulated event'}>
+                  <Radio size={11} /> {rt.source === 'live' ? 'LIVE' : 'SIM'}
                 </span>
               </div>
             </button>

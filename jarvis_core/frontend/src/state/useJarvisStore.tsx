@@ -50,6 +50,7 @@ interface JarvisState {
   selectedDomainId: DomainId | null;
   autoSimulation: boolean;
   clientFps: number | null;
+  pendingAction: { id: string; domain: string; service: string; entity_id: string; name?: string; service_data: Record<string, unknown> } | null;
 }
 
 type InternalAction =
@@ -69,7 +70,7 @@ function createInitialDomains(): Record<DomainId, DomainRuntimeState> {
   for (const domain of NEURAL_DOMAINS) {
     result[domain.id] = {
       id: domain.id,
-      activation: domain.isHub ? 0.28 : 0.14,
+      activation: 0,
       status: 'standby',
       currentTask: null,
       lastActiveAt: null,
@@ -89,8 +90,8 @@ const INITIAL_STATE: JarvisState = {
       id: 'init-0',
       timestamp: Date.now(),
       domainId: 'core',
-      title: 'HUD Initialised (Simulated Mode)',
-      detail: '3D neural interface ready. FastAPI, Ollama, and Whisper/Piper backends not yet connected.',
+      title: 'Control centre initialised',
+      detail: 'Waiting for live backend telemetry. Simulation controls are available while disconnected.',
       source: 'simulated',
     },
   ],
@@ -99,7 +100,7 @@ const INITIAL_STATE: JarvisState = {
       id: 'welcome-1',
       role: 'system',
       content:
-        'J.A.R.V.I.S. Control Centre online in local simulation mode. Neural routing sequences below are simulated using the canonical WebSocket event schema until the FastAPI + Ollama backend is connected.',
+        'J.A.R.V.I.S. Control Centre ready. Connect the FastAPI backend for live telemetry, or use the clearly labelled simulation controls while developing.',
       timestamp: Date.now(),
       source: 'simulated',
     },
@@ -128,6 +129,7 @@ const INITIAL_STATE: JarvisState = {
   selectedDomainId: null,
   autoSimulation: false,
   clientFps: null,
+  pendingAction: null,
 };
 
 function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState {
@@ -139,6 +141,12 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
           return {
             ...state,
             backend: { ...state.backend, ...ev.payload },
+            domains: ev.payload.mode === 'live'
+              ? Object.fromEntries(NEURAL_DOMAINS.map((domain) => [domain.id, {
+                  ...state.domains[domain.id], activation: 0, status: 'standby' as const,
+                  currentTask: null, source: 'live' as const,
+                }])) as Record<DomainId, DomainRuntimeState>
+              : state.domains,
           };
 
         case 'ollama.status':
@@ -269,6 +277,10 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
             ],
           };
 
+        case 'ha.confirmation':
+          return { ...state, pendingAction: ev.payload };
+        case 'ha.action_result':
+          return { ...state, pendingAction: null };
         case 'voice.state':
           return {
             ...state,
@@ -288,7 +300,7 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
 
       for (const domain of NEURAL_DOMAINS) {
         const d = nextDomains[domain.id];
-        const floor = domain.isHub ? 0.25 : 0.14;
+        const floor = state.backend.mode === 'live' ? 0 : (domain.isHub ? 0.25 : 0.14);
         if (d.activation > floor + 0.005) {
           const nextActivation = Math.max(floor, d.activation - 0.032);
           const cooledDown = nextActivation <= floor + 0.03;
@@ -382,6 +394,9 @@ interface JarvisContextValue {
   toggleTts: () => void;
   attemptBackendConnect: () => void;
   reportClientFps: (fps: number) => void;
+  confirmHaAction: (actionId: string, approved: boolean) => void;
+  setVoicePipelineState: (pipelineState: VoiceControlState['pipelineState']) => void;
+  reportVoiceError: (message: string) => void;
 }
 
 const JarvisContext = createContext<JarvisContextValue | null>(null);
@@ -503,16 +518,18 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const triggerScenario = useCallback((scenarioId: string) => {
+    if (state.backend.mode === 'live') return;
     const preset = SIMULATION_SCENARIOS.find((s) => s.id === scenarioId);
     if (preset) {
       activityEngine.runSequence(preset.plan, 'simulated');
     }
-  }, []);
+  }, [state.backend.mode]);
 
   const pingDomain = useCallback((domainId: DomainId) => {
+    if (state.backend.mode === 'live') return;
     dispatch({ type: 'SELECT_DOMAIN', domainId });
     triggerDomainPing(domainId);
-  }, []);
+  }, [state.backend.mode]);
 
   const selectDomain = useCallback((domainId: DomainId | null) => {
     dispatch({ type: 'SELECT_DOMAIN', domainId });
@@ -541,23 +558,10 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       patch: {
         micActive: nextMic,
         pipelineState: nextMic ? 'listening' : 'idle',
+        backendReady: state.backend.mode === 'live',
       },
     });
-    if (nextMic) {
-      activityEngine.runSequence(
-        {
-          title: 'Simulated Voice Capture',
-          trigger: 'Voice Control Toggle (Whisper Pending)',
-          completionSummary: 'Simulated audio capture checked; Whisper STT awaiting backend.',
-          steps: [
-            { from: 'user', to: 'perception', action: 'Simulate mic capture stream (Whisper pending)', delayMs: 60 },
-            { from: 'perception', to: 'core', action: 'Standby for live STT transcript', delayMs: 650 },
-          ],
-        },
-        'simulated'
-      );
-    }
-  }, [state.voice.micActive]);
+  }, [state.voice.micActive, state.backend.mode]);
 
   const toggleTts = useCallback(() => {
     const nextTts = !state.voice.ttsEnabled;
@@ -570,11 +574,11 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activityEngine.emit({
       type: 'timeline.log',
       timestamp: Date.now(),
-      source: 'simulated',
+      source: 'live',
       payload: {
         domainId: 'communication',
-        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'} (Simulated)`,
-        detail: 'Piper TTS engine will bind here once the Python FastAPI backend is connected.',
+        title: `Voice Output ${nextTts ? 'Armed' : 'Muted'}`,
+        detail: 'Spoken assistant replies are routed through the configured Home Assistant Assist TTS pipeline.',
       },
     });
   }, [state.voice.ttsEnabled]);
@@ -595,6 +599,28 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     wsClientRef.current.connect();
   }, [state.backend.wsUrl]);
 
+  const setVoicePipelineState = useCallback((pipelineState: VoiceControlState['pipelineState']) => {
+    dispatch({ type: 'SET_VOICE', patch: { pipelineState } });
+  }, []);
+
+  const reportVoiceError = useCallback((message: string) => {
+    dispatch({ type: 'SET_VOICE', patch: { micActive: false, pipelineState: 'error' } });
+    activityEngine.emit({
+      type: 'timeline.log',
+      timestamp: Date.now(),
+      source: state.backend.mode,
+      payload: {
+        domainId: 'communication',
+        title: 'Voice pipeline error',
+        detail: message,
+      },
+    });
+  }, [state.backend.mode]);
+
+  const confirmHaAction = useCallback((actionId: string, approved: boolean) => {
+    wsClientRef.current?.send({ type: 'ha.confirm', action_id: actionId, approved });
+  }, []);
+
   const reportClientFps = useCallback((fps: number) => {
     dispatch({ type: 'SET_CLIENT_FPS', fps });
   }, []);
@@ -614,6 +640,9 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleTts,
       attemptBackendConnect,
       reportClientFps,
+      confirmHaAction,
+      setVoicePipelineState,
+      reportVoiceError,
     }),
     [
       state,
@@ -629,6 +658,9 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleTts,
       attemptBackendConnect,
       reportClientFps,
+      confirmHaAction,
+      setVoicePipelineState,
+      reportVoiceError,
     ]
   );
 

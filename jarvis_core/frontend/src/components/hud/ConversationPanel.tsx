@@ -3,8 +3,53 @@ import { Mic, MicOff, Send, Volume2, VolumeX } from 'lucide-react';
 import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
+function resampleToPcm16(input: Float32Array, sourceRate: number, targetRate = 16000): Int16Array {
+  if (!Number.isFinite(sourceRate) || sourceRate <= 0 || !Number.isFinite(targetRate) || targetRate <= 0) {
+    throw new Error('Invalid audio sample rate');
+  }
+  if (input.length === 0) return new Int16Array(0);
+
+  const ratio = sourceRate / targetRate;
+  const outputLength = Math.floor(input.length / ratio);
+  const output = new Int16Array(outputLength);
+
+  // A windowed-sinc low-pass filter removes frequencies that would alias
+  // when reducing the microphone stream to the 16 kHz Assist input rate.
+  const cutoff = Math.min(1, targetRate / sourceRate);
+  const radius = 16 / cutoff;
+  const sinc = (value: number) => {
+    if (Math.abs(value) < 1e-8) return 1;
+    const angle = Math.PI * value;
+    return Math.sin(angle) / angle;
+  };
+
+  for (let i = 0; i < outputLength; i++) {
+    const centre = i * ratio;
+    const first = Math.max(0, Math.ceil(centre - radius));
+    const last = Math.min(input.length - 1, Math.floor(centre + radius));
+    let weighted = 0;
+    let weightTotal = 0;
+
+    for (let sampleIndex = first; sampleIndex <= last; sampleIndex++) {
+      const distance = sampleIndex - centre;
+      const windowPosition = distance / radius;
+      const window = 0.5 * (1 + Math.cos(Math.PI * windowPosition));
+      const weight = cutoff * sinc(cutoff * distance) * window;
+      weighted += input[sampleIndex] * weight;
+      weightTotal += weight;
+    }
+
+    const sample = weightTotal === 0 ? 0 : weighted / weightTotal;
+    const clipped = Math.max(-1, Math.min(1, sample));
+    output[i] = Math.round(clipped * (clipped < 0 ? 32768 : 32767));
+  }
+
+  return output;
+}
+
+
 export function ConversationPanel() {
-  const { state, sendMessage, toggleMic, toggleTts } = useJarvisStore();
+  const { state, sendMessage, toggleMic, toggleTts, confirmHaAction, setVoicePipelineState, reportVoiceError } = useJarvisStore();
   const { messages, voice, backend } = state;
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<'auto' | 'local' | 'cloud'>('auto');
@@ -24,6 +69,201 @@ export function ConversationPanel() {
       .catch(() => setCloudModelsStatus('Could not load OpenRouter models'));
   }, []);
   const feedRef = useRef<HTMLDivElement>(null);
+
+  const lastSpokenId = useRef<string | null>([...messages].reverse().find((message) => message.role === 'assistant')?.id ?? null);
+  const speechAudio = useRef<HTMLAudioElement | null>(null);
+  const speechAudioUrl = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!voice.micActive) return;
+    let active = true;
+    let stream: MediaStream | null = null;
+    let context: AudioContext | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    let silentOutput: GainNode | null = null;
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
+    const chunks: Float32Array[] = [];
+    let capturedSamples = 0;
+    const maxRecordingSeconds = 30;
+    const start = async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        if (!active) { stream.getTracks().forEach((track) => track.stop()); return; }
+        context = new AudioContext();
+        const source = context.createMediaStreamSource(stream);
+        processor = context.createScriptProcessor(4096, 1, 1);
+        const maxSamples = Math.floor(context.sampleRate * maxRecordingSeconds);
+        processor.onaudioprocess = (event) => {
+          if (!active || capturedSamples >= maxSamples) return;
+          const available = maxSamples - capturedSamples;
+          const frame = event.inputBuffer.getChannelData(0);
+          const length = Math.min(frame.length, available);
+          chunks.push(new Float32Array(frame.subarray(0, length)));
+          capturedSamples += length;
+          if (capturedSamples >= maxSamples) toggleMic();
+        };
+        source.connect(processor);
+        // Keep ScriptProcessor active without routing live microphone audio to the speakers.
+        silentOutput = context.createGain();
+        silentOutput.gain.value = 0;
+        processor.connect(silentOutput);
+        silentOutput.connect(context.destination);
+        stopTimer = setTimeout(() => { if (active) toggleMic(); }, maxRecordingSeconds * 1000);
+      } catch (error) {
+        reportVoiceError(error instanceof Error ? error.message : 'Microphone permission was denied.');
+      }
+    };
+    void start();
+    return () => {
+      active = false;
+      if (stopTimer) clearTimeout(stopTimer);
+      if (processor) { processor.disconnect(); processor.onaudioprocess = null; }
+      if (silentOutput) silentOutput.disconnect();
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      const rate = context?.sampleRate ?? 48000;
+      if (context) void context.close();
+      if (capturedSamples) {
+        setVoicePipelineState('processing');
+        try {
+          const input = new Float32Array(capturedSamples);
+          let inputOffset = 0;
+          for (const chunk of chunks) {
+            input.set(chunk, inputOffset);
+            inputOffset += chunk.length;
+          }
+          const pcm = resampleToPcm16(input, rate);
+          if (pcm.length === 0) throw new Error('The microphone recording was too short to process.');
+          const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 120000);
+          fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: pcm.buffer as ArrayBuffer,
+            signal: controller.signal,
+          })
+            .then(async (response) => {
+              if (response.ok) return response.json();
+              const body = await response.text();
+              let detail = body;
+              try {
+                const parsed = JSON.parse(body) as { detail?: string };
+                detail = parsed.detail || body;
+              } catch {
+                // Preserve plain-text errors returned by a proxy or older backend.
+              }
+              throw new Error(detail || 'Speech recognition failed.');
+            })
+            .then((result: { text?: string }) => {
+              const transcript = result.text?.trim();
+              if (!transcript) throw new Error('Whisper returned an empty transcript.');
+              sendMessage(transcript, provider, cloudModel || undefined);
+              setVoicePipelineState('idle');
+            })
+            .catch((error: unknown) => {
+              reportVoiceError(error instanceof Error && error.name === 'AbortError'
+                ? 'Speech recognition timed out. Please try again.'
+                : error instanceof Error ? error.message : 'Speech recognition failed.');
+            })
+            .finally(() => clearTimeout(timeout));
+        } catch (error) {
+          reportVoiceError(error instanceof Error ? error.message : 'The microphone recording could not be processed.');
+        }
+      }
+    };
+  }, [voice.micActive]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    const releaseAudio = (audio?: HTMLAudioElement, audioUrl?: string) => {
+      const currentAudio = audio ?? speechAudio.current;
+      const currentUrl = audioUrl ?? speechAudioUrl.current;
+
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.removeAttribute('src');
+        currentAudio.load();
+        if (speechAudio.current === currentAudio) speechAudio.current = null;
+      }
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+        if (speechAudioUrl.current === currentUrl) speechAudioUrl.current = null;
+      }
+    };
+
+    // Stop and release any previous reply before starting another one.
+    releaseAudio();
+
+    const latest = [...messages].reverse().find((message) => message.role === 'assistant');
+    if (!latest || !voice.ttsEnabled || latest.id === lastSpokenId.current) {
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }
+
+    const url = new URL('./api/voice/speak', document.baseURI);
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: latest.content }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (response.ok) return response.blob();
+        const body = await response.text();
+        let detail = body;
+        try {
+          const parsed = JSON.parse(body) as { detail?: string };
+          detail = parsed.detail || body;
+        } catch {
+          // Keep the response text when the server does not return JSON.
+        }
+        throw new Error(detail || 'Speech output failed');
+      })
+      .then((blob) => {
+        if (!active) return;
+        const audioUrl = URL.createObjectURL(blob);
+        const audio = new Audio(audioUrl);
+        speechAudio.current = audio;
+        speechAudioUrl.current = audioUrl;
+        setVoicePipelineState('speaking');
+
+        const finishPlayback = () => {
+          releaseAudio(audio, audioUrl);
+          if (active) setVoicePipelineState('idle');
+        };
+        audio.onended = finishPlayback;
+        audio.onerror = () => {
+          releaseAudio(audio, audioUrl);
+          if (active) reportVoiceError('The speech audio could not be played.');
+        };
+
+        void audio.play()
+          .then(() => {
+            if (active) lastSpokenId.current = latest.id;
+          })
+          .catch((error: unknown) => {
+            if (!active) return;
+            releaseAudio(audio, audioUrl);
+            reportVoiceError('Speech playback could not start. Check browser audio permissions and try again.');
+            console.warn('JARVIS speech playback could not start:', error);
+          });
+      })
+      .catch((error: unknown) => {
+        if (!active || (error instanceof Error && error.name === 'AbortError')) return;
+        reportVoiceError(error instanceof Error ? error.message : 'Speech output failed.');
+        console.warn('JARVIS speech output failed:', error);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      releaseAudio();
+    };
+  }, [messages.length, voice.ttsEnabled]);
 
   useEffect(() => {
     if (feedRef.current) {
@@ -47,17 +287,21 @@ export function ConversationPanel() {
       headerRight={
         <div className="voice-controls-inline">
           <span className="voice-state-chip">
-            {voice.backendReady
-              ? `Voice: ${voice.pipelineState}`
-              : voice.micActive
-                ? 'MIC SIMULATED'
-                : 'VOICE STANDBY'}
+            {voice.pipelineState === 'error'
+              ? 'VOICE ERROR'
+              : voice.pipelineState !== 'idle'
+                ? `VOICE ${voice.pipelineState.toUpperCase()}`
+                : voice.micActive
+                  ? 'LISTENING'
+                  : voice.backendReady
+                    ? 'VOICE READY'
+                    : 'VOICE STANDBY'}
           </span>
           <button
             type="button"
             className={`hud-icon-btn ${voice.micActive ? 'is-armed' : ''}`}
             onClick={toggleMic}
-            title="Voice input control (Whisper STT integration pending)"
+            title="Start or stop microphone capture using Home Assistant Assist"
             aria-label="Toggle microphone"
           >
             {voice.micActive ? <Mic size={14} /> : <MicOff size={14} />}
@@ -66,7 +310,7 @@ export function ConversationPanel() {
             type="button"
             className={`hud-icon-btn ${voice.ttsEnabled ? 'is-armed' : ''}`}
             onClick={toggleTts}
-            title="Voice output control (Piper TTS integration pending)"
+            title="Toggle spoken replies using the configured Home Assistant TTS engine"
             aria-label="Toggle voice output"
           >
             {voice.ttsEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
@@ -97,6 +341,14 @@ export function ConversationPanel() {
           </div>
         ))}
       </div>
+
+      {state.pendingAction && (
+        <div className="ha-action-confirmation" role="alert">
+          <p>JARVIS wants to {state.pendingAction.service.replace('_', ' ')} <strong>{(state.pendingAction.name || state.pendingAction.entity_id)}</strong>.</p>
+          <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, true)}>Confirm</button>
+          <button type="button" className="hud-mini-btn" onClick={() => confirmHaAction(state.pendingAction!.id, false)}>Cancel</button>
+        </div>
+      )}
 
       <form
         className={`chat-input-row ${provider === 'cloud' ? 'is-cloud' : ''}`}

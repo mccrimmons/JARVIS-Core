@@ -1,21 +1,23 @@
-import json, logging, uuid, os, httpx
+import json, logging, uuid, os, httpx, re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
 from .store import add_message, recent_messages, list_conversations, connect
+from . import home_assistant as ha
+from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.1.2")
+app = FastAPI(title="JARVIS Core", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -74,7 +76,7 @@ def route_provider(requested, message, options):
     return preferred
 
 
-async def generate_with_fallback(req, messages, options):
+async def generate_with_fallback(req, messages_by_provider, options):
     primary = route_provider(req.provider, req.content, options)
     secondary = "cloud" if primary == "local" else "local"
     attempts = [primary]
@@ -86,9 +88,9 @@ async def generate_with_fallback(req, messages, options):
         model_choice = req.cloud_model if provider == "cloud" else req.local_model
         try:
             if provider == "cloud":
-                answer, model = await openrouter_chat(messages, model_choice)
+                answer, model = await openrouter_chat(messages_by_provider['cloud'], model_choice)
             else:
-                answer, model = await ollama_chat(messages, model_choice)
+                answer, model = await ollama_chat(messages_by_provider['local'], model_choice)
             return answer, provider, model, index > 0, failures
         except ProviderError as exc:
             failures.append(f"{provider.upper()}: {exc}")
@@ -111,10 +113,81 @@ async def process_chat(req):
 
     # Store the user turn once and load the conversation across provider changes.
     add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
-    history = recent_messages(cid, limit=history_limit)
-    system_prompt = str(options.get("system_prompt", "")).strip()
-    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + history
+    history = recent_messages(cid, provider=selected, limit=history_limit)
 
+    # Deterministic, allowlisted command path. The model cannot invent service calls.
+    try:
+        entities_for_action = await ha.get_context()
+        command = req.content.strip().lower()
+        action_match = re.match(r"^(?:(?:please|can you|could you|would you)\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(?:the\s+)?(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
+        if action_match:
+            verb, target, number = action_match.groups()
+            candidates = [item for item in entities_for_action
+                if target in item["name"].lower() or target == item["entity_id"].lower() or (item.get("area") and item["area"].lower() in target and (("light" in target and item["domain"] == "light") or ("switch" in target and item["domain"] == "switch") or ("climate" in target and item["domain"] == "climate") or ("scene" in target and item["domain"] == "scene")))]
+            if len(candidates) == 1:
+                entity = candidates[0]
+                domain = entity["domain"]
+                service = None
+                service_data = {}
+                if verb in ("turn on", "switch on") and domain in ("light", "switch", "climate"):
+                    service = "turn_on"
+                elif verb in ("turn off", "switch off") and domain in ("light", "switch", "climate"):
+                    service = "turn_off"
+                elif verb == "toggle" and domain in ("light", "switch"):
+                    service = "toggle"
+                elif verb == "activate" and domain == "scene":
+                    service = "turn_on"
+                elif verb == "set" and number and domain == "climate":
+                    service = "set_temperature"
+                    service_data["temperature"] = float(number)
+                if service:
+                    outcome = await ha.propose_action(domain, service, entity["entity_id"], service_data)
+                    if outcome["status"] == "confirmation_required":
+                        await broadcast(event("ha.confirmation", outcome["action"]))
+                        answer = f"I can {service.replace('_', ' ')} {entity['name']}. Please confirm the action."
+                    else:
+                        answer = f"Action submitted for {entity['name']}. Current state: {outcome.get('state') or 'not yet verified'}."
+                    mid = str(uuid.uuid4())
+                    add_message(cid, "assistant", answer, "home_assistant", mid)
+                    await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
+                    return {"id":mid,"content":answer,"provider":"home_assistant","model":"guarded-action","fallback_used":False,"conversation_id":cid}
+            elif len(candidates) > 1:
+                answer = "I found more than one matching device: " + ", ".join(item["name"] for item in candidates[:8]) + ". Which one did you mean?"
+                mid = str(uuid.uuid4())
+                add_message(cid, "assistant", answer, "home_assistant", mid)
+                await broadcast(event("chat.message", {"id":mid,"role":"assistant","content":answer}))
+                return {"id":mid,"content":answer,"provider":"home_assistant","model":"entity-resolver","fallback_used":False,"conversation_id":cid}
+    except ha.HomeAssistantError as exc:
+        log.warning("Home Assistant action resolution unavailable: %s", exc)
+
+    system_prompt = str(options.get("system_prompt", "")).strip()
+    base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+    cloud_history = recent_messages(cid, provider="cloud", limit=history_limit)
+    local_history = recent_messages(cid, provider="local", limit=history_limit)
+    cloud_messages = base_messages + cloud_history
+    local_messages = list(base_messages)
+    try:
+        entities = await ha.get_context()
+        snapshot = json.dumps(entities, ensure_ascii=False)
+        local_messages.append({"role": "system", "content": (
+            "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
+            "\nUse this data to answer questions about rooms, devices and current states. "
+            "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
+        )})
+    except ha.HomeAssistantError as exc:
+        await broadcast(event("timeline.log", {"domainId":"integrations","title":"Home Assistant unavailable","detail":str(exc)}))
+    local_messages += local_history
+    messages_by_provider = {"local": local_messages, "cloud": cloud_messages}
+
+    sequence_id = str(uuid.uuid4())
+    await broadcast(event("sequence.start", {
+        "sequenceId": sequence_id, "title": "Live request pipeline",
+        "trigger": f"{selected.upper()} conversation request",
+    }))
+    await broadcast(event("sequence.step", {
+        "sequenceId": sequence_id, "stepIndex": 0, "from": "user", "to": "core",
+        "action": "Accept request and select provider",
+    }))
     await broadcast(event("domain.state", {
         "domainId": "core", "activation": 0.92, "status": "active",
         "currentTask": f"Routing request to {selected} intelligence",
@@ -126,11 +199,14 @@ async def process_chat(req):
 
     try:
         answer, actual_provider, model, fallback_used, failures = await generate_with_fallback(
-            req, messages, options
+            req, messages_by_provider, options
         )
     except ProviderError as exc:
         await broadcast(event("timeline.log", {
             "domainId": "core", "title": "All configured providers failed", "detail": str(exc)
+        }))
+        await broadcast(event("sequence.complete", {
+            "sequenceId": sequence_id, "summary": "Request failed. No provider returned a response.",
         }))
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -149,6 +225,13 @@ async def process_chat(req):
     await broadcast(event("domain.state", {
         "domainId": "communication", "activation": 0.85, "status": "active",
         "currentTask": f"Response delivered via {actual_provider}{' (fallback)' if fallback_used else ''}",
+    }))
+    await broadcast(event("sequence.step", {
+        "sequenceId": sequence_id, "stepIndex": 1, "from": "core", "to": "communication",
+        "action": f"Deliver response via {actual_provider} ({model})",
+    }))
+    await broadcast(event("sequence.complete", {
+        "sequenceId": sequence_id, "summary": "Provider response delivered to the conversation.",
     }))
     await broadcast(event("chat.message", {
         "id": mid, "role": "assistant", "content": answer,
@@ -190,11 +273,86 @@ async def health():
                 "policy": "retry with the other configured provider after a provider error or timeout",
             },
         },
-        "home_assistant": {
-            "connected": False,
-            "note": "Home Assistant device control is not enabled in this release.",
-        },
+        "home_assistant": await ha_health(),
     }
+
+async def ha_health():
+    try:
+        entities = await ha.get_context()
+        return {"connected": True, "entity_count": len(entities), "allowed_domains": sorted(ha.ALLOWED)}
+    except ha.HomeAssistantError as exc:
+        return {"connected": False, "note": str(exc)}
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request):
+    try:
+        pcm = await request.body()
+        transcript = await assist_voice.transcribe(pcm, int(request.query_params.get("sample_rate", "16000")))
+        return {"text": transcript}
+    except (assist_voice.AssistVoiceError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(request: Request):
+    try:
+        body = await request.json()
+        text_to_speak = str(body.get("text", "")).strip()
+        if not text_to_speak:
+            raise HTTPException(status_code=400, detail="Speech text is required.")
+        audio, mime_type = await assist_voice.speak(text_to_speak)
+        return Response(content=audio, media_type=mime_type, headers={"Cache-Control": "no-store"})
+    except assist_voice.AssistVoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/ha/entities")
+async def ha_entities():
+    try:
+        return {"items": await ha.get_context()}
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class HAAction(BaseModel):
+    domain: str
+    service: str
+    entity_id: str
+    service_data: dict = Field(default_factory=dict)
+
+
+class HAConfirmation(BaseModel):
+    action_id: str
+    approved: StrictBool
+
+
+@app.post("/api/ha/actions")
+async def ha_action(req: HAAction):
+    try:
+        result = await ha.propose_action(req.domain, req.service, req.entity_id, req.service_data)
+        if result["status"] == "confirmation_required":
+            await broadcast(event("ha.confirmation", result["action"]))
+        else:
+            await broadcast(event("ha.action_result", result))
+        return result
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/ha/confirm")
+async def ha_confirm(req: HAConfirmation):
+    try:
+        result = await ha.confirm_action(req.action_id, req.approved)
+        detail = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
+        message_id = str(uuid.uuid4())
+        add_message("default", "assistant", detail, "home_assistant", message_id)
+        await broadcast(event("ha.action_result", result))
+        await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":detail}))
+        return result
+    except ha.HomeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 @app.get("/api/openrouter/models")
 async def openrouter_models():
@@ -263,6 +421,20 @@ async def neural_socket(ws: WebSocket):
                 data = json.loads(await ws.receive_text())
             except (json.JSONDecodeError, TypeError):
                 continue
+            if data.get("type") == "ha.confirm":
+                try:
+                    approved = data.get("approved")
+                    if type(approved) is not bool:
+                        raise ha.HomeAssistantError("Confirmation must be an explicit true or false value.")
+                    result = await ha.confirm_action(str(data.get("action_id", "")), approved)
+                    await broadcast(event("ha.action_result", result))
+                    summary = "Action cancelled." if result["status"] == "cancelled" else (f"Action verified for {result.get('entity_id')}: {result.get('state')}." if result.get("verified") else f"Home Assistant accepted the request for {result.get('entity_id')}, but the resulting state could not be verified.")
+                    message_id = str(uuid.uuid4())
+                    add_message("default", "assistant", summary, "home_assistant", message_id)
+                    await broadcast(event("chat.message", {"id":message_id,"role":"assistant","content":summary}))
+                except ha.HomeAssistantError as exc:
+                    await broadcast(event("ha.action_result", {"status":"error"}))
+                    await broadcast(event("chat.message", {"id":str(uuid.uuid4()),"role":"assistant","content":f"Action failed: {exc}"}))
             if data.get("type") == "chat.prompt":
                 try:
                     await process_chat(ChatPrompt(content=str(data.get("content","")),

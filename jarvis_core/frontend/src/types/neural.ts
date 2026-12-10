@@ -127,7 +127,7 @@ export interface BackendConnectionStatus {
 export interface VoiceControlState {
   micActive: boolean;
   ttsEnabled: boolean;
-  pipelineState: 'idle' | 'listening' | 'processing' | 'speaking';
+  pipelineState: 'idle' | 'listening' | 'processing' | 'speaking' | 'error';
   backendReady: boolean;
 }
 
@@ -229,4 +229,16 @@ export type JarvisEvent =
       timestamp: number;
       source: DataSourceMode;
       payload: Partial<VoiceControlState>;
+    }
+  | {
+      type: 'ha.confirmation';
+      timestamp: number;
+      source: DataSourceMode;
+      payload: { id: string; domain: string; service: string; entity_id: string; name?: string; service_data: Record<string, unknown>; requires_confirmation: boolean };
+    }
+  | {
+      type: 'ha.action_result';
+      timestamp: number;
+      source: DataSourceMode;
+      payload: { status: string; entity_id?: string; state?: string };
     };
