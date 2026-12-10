@@ -17,7 +17,7 @@ from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.2.2")
+app = FastAPI(title="JARVIS Core", version="0.2.3")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -318,8 +318,7 @@ async def health():
 
 async def ha_health():
     try:
-        entities = await ha.get_context()
-        return {"connected": True, "entity_count": len(entities), "allowed_domains": sorted(ha.ALLOWED)}
+        return await ha.check_connection()
     except ha.HomeAssistantError as exc:
         return {"connected": False, "note": str(exc)}
 
