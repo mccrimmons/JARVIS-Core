@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
-from .store import add_message, recent_messages, list_conversations, connect
+from .store import add_message, delete_message, recent_messages, list_conversations, connect
 from . import home_assistant as ha
 from . import assist_voice
 
@@ -68,6 +68,14 @@ def requires_ha_context(message):
         "turn on", "turn off",
     )
     return any(term in text for term in local_terms)
+
+
+def is_temperature_question(message):
+    text = message.lower()
+    return any(term in text for term in (
+        "temperature", "how warm", "how cold", "what's the temp",
+        "whats the temp", "current temp", "room temp",
+    ))
 
 
 def route_provider(requested, message, options):
@@ -128,9 +136,8 @@ async def process_chat(req):
     history_limit = max(2, min(int(options.get("history_limit", 12)), 30))
     selected = route_provider(req.provider, req.content, options)
 
-    # Store the user turn once and load the conversation across provider changes.
-    add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
-    history = recent_messages(cid, provider=selected, limit=history_limit)
+    # Persist the user turn only after required Home Assistant context is available.
+    user_message_id = str(uuid.uuid4())
 
     # Resolve guarded actions deterministically. Fetch live HA context only when
     # the request actually needs it, then reuse that snapshot for the local prompt.
@@ -142,7 +149,9 @@ async def process_chat(req):
 
     if needs_ha_context:
         try:
-            entities_for_action = await ha.get_context()
+            entities_for_action = (await ha.get_temperature_context()
+                if selected == "local" and is_temperature_question(req.content) and not action_match
+                else await ha.get_context())
         except ha.HomeAssistantError as exc:
             context_error = str(exc)
             log.warning("Home Assistant context retrieval unavailable: %s", exc)
@@ -188,6 +197,8 @@ async def process_chat(req):
     if needs_ha_context and entities_for_action is None:
         raise HTTPException(status_code=503, detail=f"Home Assistant context is required but unavailable: {context_error or 'no context returned'}")
 
+    add_message(cid, "user", req.content, selected, user_message_id)
+
     system_prompt = str(options.get("system_prompt", "")).strip()
     base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
     cloud_history = recent_messages(cid, provider="cloud", limit=history_limit)
@@ -219,7 +230,9 @@ async def process_chat(req):
     }))
     await broadcast(event("timeline.log", {
         "domainId": "core", "title": "Request routed",
-        "detail": f"{selected.upper()} selected. Automatic fallback is enabled where the alternative is configured.",
+        "detail": (f"{selected.upper()} selected. HA context requests remain local-only."
+                   if selected == "local" and needs_ha_context else
+                   f"{selected.upper()} selected. Automatic fallback is enabled where configured."),
     }))
 
     try:
@@ -227,6 +240,7 @@ async def process_chat(req):
             req, messages_by_provider, options
         )
     except ProviderError as exc:
+        delete_message(user_message_id)
         await broadcast(event("timeline.log", {
             "domainId": "core", "title": "All configured providers failed", "detail": str(exc)
         }))
@@ -237,6 +251,7 @@ async def process_chat(req):
 
     answer = str(answer).strip()
     if not answer:
+        delete_message(user_message_id)
         raise HTTPException(status_code=502, detail=f"{actual_provider.upper()} returned an empty response.")
 
     mid = str(uuid.uuid4())
