@@ -287,11 +287,15 @@ export function ConversationPanel() {
       headerRight={
         <div className="voice-controls-inline">
           <span className="voice-state-chip">
-            {voice.backendReady
-              ? `Voice: ${voice.pipelineState}`
-              : voice.micActive
-                ? 'LISTENING'
-                : 'VOICE STANDBY'}
+            {voice.pipelineState === 'error'
+              ? 'VOICE ERROR'
+              : voice.pipelineState !== 'idle'
+                ? `VOICE ${voice.pipelineState.toUpperCase()}`
+                : voice.micActive
+                  ? 'LISTENING'
+                  : voice.backendReady
+                    ? 'VOICE READY'
+                    : 'VOICE STANDBY'}
           </span>
           <button
             type="button"
