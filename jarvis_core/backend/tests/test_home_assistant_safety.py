@@ -224,7 +224,7 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     calls = 0
     captured = {}
 
-    async def one_context():
+    async def one_context(message):
         nonlocal calls
         calls += 1
         return [{
@@ -308,7 +308,7 @@ def test_failed_local_turn_is_removed_from_history(monkeypatch):
     deleted = []
     async def no_broadcast(_event):
         return None
-    async def fake_context():
+    async def fake_context(message):
         return [{"entity_id": "sensor.kitchen_temperature", "name": "Kitchen", "state": "19", "unit": "°C"}]
     async def fail_local(messages, model):
         raise main.ProviderError("Ollama timed out")
