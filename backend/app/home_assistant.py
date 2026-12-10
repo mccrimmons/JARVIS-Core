@@ -74,6 +74,11 @@ async def registry_data():
 async def states():
     return await request("GET", "states")
 
+async def check_connection():
+    """Check the Core API without downloading states or device registries."""
+    await request("GET", "")
+    return {"connected": True, "note": "Home Assistant Core API responding."}
+
 
 async def get_temperature_context():
     """Return only temperature-capable entities without loading device registries."""
