@@ -237,3 +237,77 @@ async def confirm_action(action_id, approved):
     if not approved:
         return {"status": "cancelled", "entity_id": item["entity_id"]}
     return await execute_action(item)
+
+
+async def get_context_for_prompt(message: str):
+    """Build a small, room-aware live snapshot for a household question."""
+    rows = await states()
+    registry = await registry_data()
+    entity_registry = {item.get("entity_id"): item for item in registry["config/entity_registry/list"]}
+    devices = {item.get("id"): item for item in registry["config/device_registry/list"]}
+    areas = {item.get("area_id"): item.get("name") for item in registry["config/area_registry/list"]}
+
+    text = (message or "").lower().replace("’", "'")
+    words = set(__import__("re").findall(r"[a-z0-9]+", text))
+    temperature_query = bool(words & {"temperature", "temp", "warm", "cold", "thermostat", "heating"})
+    light_query = bool(words & {"light", "lights", "lamp", "lamps", "bulb", "bulbs"})
+    climate_query = bool(words & {"climate", "thermostat", "heating"})
+    if temperature_query:
+        allowed_domains = {"sensor", "climate"}
+    elif light_query:
+        allowed_domains = {"light", "switch"}
+    elif climate_query:
+        allowed_domains = {"climate", "sensor"}
+    else:
+        allowed_domains = {"light", "switch", "scene", "climate", "sensor", "binary_sensor", "fan", "cover", "media_player"}
+
+    # Match room names using the actual HA area registry, including apostrophe-free
+    # spoken forms such as "Blairs bedroom" for "Blair's Bedroom".
+    def normalise(value):
+        return " ".join(__import__("re").findall(r"[a-z0-9]+", (value or "").lower().replace("’", "'")))
+
+    room_matches = []
+    for area_name in areas.values():
+        key = normalise(area_name)
+        if key and key in normalise(text):
+            room_matches.append((key, area_name))
+    selected_area = max(room_matches, key=lambda item: len(item[0]))[1] if room_matches else None
+
+    entities = []
+    for row in rows:
+        entity_id = row.get("entity_id", "")
+        domain = entity_id.split(".", 1)[0]
+        if domain not in allowed_domains:
+            continue
+        attrs = row.get("attributes") or {}
+        if temperature_query and domain == "sensor" and attrs.get("device_class") != "temperature":
+            continue
+        registered = entity_registry.get(entity_id, {})
+        device = devices.get(registered.get("device_id"), {})
+        area_id = registered.get("area_id") or device.get("area_id")
+        area = areas.get(area_id)
+        if selected_area and normalise(area) != normalise(selected_area):
+            continue
+        item = {
+            "entity_id": entity_id,
+            "name": attrs.get("friendly_name", entity_id),
+            "domain": domain,
+            "state": row.get("state"),
+            "area": area,
+        }
+        if domain == "sensor":
+            item["unit"] = attrs.get("unit_of_measurement")
+            if attrs.get("device_class") == "temperature":
+                item["device_class"] = "temperature"
+        if domain == "climate":
+            item.update({
+                "temperature": attrs.get("current_temperature"),
+                "target_temperature": attrs.get("temperature"),
+                "unit": attrs.get("temperature_unit", "°C"),
+                "hvac_mode": attrs.get("hvac_mode"),
+            })
+        entities.append(item)
+
+    # Avoid overwhelming the small local model if a broad question matches many
+    # devices. Keep room-specific results intact where possible.
+    return entities[:60]

@@ -17,7 +17,7 @@ from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.2.5")
+app = FastAPI(title="JARVIS Core", version="0.2.6")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -148,7 +148,13 @@ async def process_chat(req):
 
     if needs_ha_context:
         try:
-            entities_for_action = await ha.get_context()
+            # Explicit device commands need the complete entity list for safe
+            # target resolution. Read-only questions get a small room-aware
+            # snapshot so the local model is not swamped with the whole house.
+            if action_match:
+                entities_for_action = await ha.get_context()
+            else:
+                entities_for_action = await ha.get_context_for_prompt(req.content)
         except ha.HomeAssistantError as exc:
             context_error = str(exc)
             log.warning("Home Assistant context retrieval unavailable: %s", exc)
@@ -198,18 +204,29 @@ async def process_chat(req):
 
     system_prompt = str(options.get("system_prompt", "")).strip()
     base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
-    cloud_history = recent_messages(cid, provider="cloud", limit=history_limit)
-    local_history = recent_messages(cid, provider="local", limit=history_limit)
+    # Live household questions depend on the current snapshot, not a long
+    # transcript. Keep only the latest two local turns to reduce prompt size
+    # and prevent stale device readings from competing with live state.
+    history_for_request = min(history_limit, 2) if needs_ha_context else history_limit
+    cloud_history = recent_messages(cid, provider="cloud", limit=history_for_request)
+    local_history = recent_messages(cid, provider="local", limit=history_for_request)
     cloud_messages = base_messages + cloud_history
     local_messages = list(base_messages)
     if entities_for_action is not None:
-        snapshot = json.dumps(entities_for_action, ensure_ascii=False)
+        snapshot = json.dumps(entities_for_action, ensure_ascii=False, separators=(",", ":"))
         local_messages.append({"role": "system", "content": (
-            "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot[:18000] +
-            "\nUse this data to answer questions about rooms, devices and current states. "
+            "HOME ASSISTANT LIVE CONTEXT (read-only snapshot): " + snapshot +
+            "\nUse only these current entities and states to answer household questions. "
+            "If the requested entity is absent, say you cannot verify it. "
             "Never claim to change a device from chat alone. Device actions must use the guarded JARVIS action API."
         )})
     local_messages += local_history
+    if needs_ha_context:
+        prompt_chars = sum(len(str(item.get("content", ""))) for item in local_messages)
+        log.info(
+            "HA prompt prepared: entities=%d history_messages=%d prompt_chars=%d",
+            len(entities_for_action or []), len(local_history), prompt_chars,
+        )
     messages_by_provider = {"local": local_messages, "cloud": cloud_messages}
 
     sequence_id = str(uuid.uuid4())
