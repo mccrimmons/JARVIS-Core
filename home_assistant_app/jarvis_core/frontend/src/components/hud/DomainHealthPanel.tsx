@@ -4,10 +4,8 @@ import { useJarvisStore } from '../../state/useJarvisStore';
 import { HudPanel } from './HudPanel';
 
 export function DomainHealthPanel() {
-  const { state, pingDomain } = useJarvisStore();
+  const { state, pingDomain, selectDomain } = useJarvisStore();
   const { domains, selectedDomainId, backend } = state;
-
-  const { selectDomain: useSelectDomain } = useJarvisStore();
 
   const selectedConfig = selectedDomainId
     ? NEURAL_DOMAINS.find((d) => d.id === selectedDomainId)
@@ -31,7 +29,7 @@ export function DomainHealthPanel() {
             <button
               key={domain.id}
               type="button"
-              onClick={() => backend.mode === 'live' ? useSelectDomain(domain.id) : pingDomain(domain.id)}
+              onClick={() => backend.mode === 'live' ? selectDomain(domain.id) : pingDomain(domain.id)}
               className={`domain-card ${isSelected ? 'is-selected' : ''} ${isActive ? 'is-active' : ''}`}
               style={{ '--domain-color': domain.color } as React.CSSProperties}
             >

@@ -205,6 +205,9 @@ async def process_chat(req):
         await broadcast(event("timeline.log", {
             "domainId": "core", "title": "All configured providers failed", "detail": str(exc)
         }))
+        await broadcast(event("sequence.complete", {
+            "sequenceId": sequence_id, "summary": "Request failed. No provider returned a response.",
+        }))
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     answer = str(answer).strip()
