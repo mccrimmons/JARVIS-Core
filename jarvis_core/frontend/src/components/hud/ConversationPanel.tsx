@@ -120,7 +120,10 @@ export function ConversationPanel() {
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
         if (!active) { stream.getTracks().forEach((track) => track.stop()); return; }
-        context = new AudioContext();
+        context = speechContext.current && speechContext.current.state !== 'closed'
+          ? speechContext.current
+          : new AudioContext();
+        speechContext.current = context;
         await context.resume();
         const source = context.createMediaStreamSource(stream);
         processor = context.createScriptProcessor(4096, 1, 1);
@@ -186,7 +189,7 @@ export function ConversationPanel() {
       if (silentOutput) silentOutput.disconnect();
       if (stream) stream.getTracks().forEach((track) => track.stop());
       const rate = context?.sampleRate ?? 48000;
-      if (context) void context.close();
+      // Keep the shared AudioContext alive for speech output after capture ends.
 
       if (!speechDetected || voicedSamples < Math.floor(rate * minSpeechSeconds)) {
         reportVoiceError("I didn't detect enough speech. Move closer to the microphone and try again.");
