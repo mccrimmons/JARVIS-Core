@@ -136,10 +136,8 @@ async def process_chat(req):
     history_limit = max(2, min(int(options.get("history_limit", 12)), 30))
     selected = route_provider(req.provider, req.content, options)
 
-    # Store the user turn once and load the conversation across provider changes.
+    # Persist the user turn only after required Home Assistant context is available.
     user_message_id = str(uuid.uuid4())
-    add_message(cid, "user", req.content, selected, user_message_id)
-    history = recent_messages(cid, provider=selected, limit=history_limit)
 
     # Resolve guarded actions deterministically. Fetch live HA context only when
     # the request actually needs it, then reuse that snapshot for the local prompt.
@@ -199,6 +197,8 @@ async def process_chat(req):
     if needs_ha_context and entities_for_action is None:
         raise HTTPException(status_code=503, detail=f"Home Assistant context is required but unavailable: {context_error or 'no context returned'}")
 
+    add_message(cid, "user", req.content, selected, user_message_id)
+
     system_prompt = str(options.get("system_prompt", "")).strip()
     base_messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
     cloud_history = recent_messages(cid, provider="cloud", limit=history_limit)
@@ -251,6 +251,7 @@ async def process_chat(req):
 
     answer = str(answer).strip()
     if not answer:
+        delete_message(user_message_id)
         raise HTTPException(status_code=502, detail=f"{actual_provider.upper()} returned an empty response.")
 
     mid = str(uuid.uuid4())
