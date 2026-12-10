@@ -75,6 +75,36 @@ async def states():
     return await request("GET", "states")
 
 
+async def get_temperature_context():
+    """Return only temperature-capable entities without loading device registries."""
+    rows = await states()
+    entities = []
+    for row in rows:
+        entity_id = row.get("entity_id", "")
+        domain = entity_id.split(".", 1)[0]
+        attrs = row.get("attributes") or {}
+        device_class = attrs.get("device_class")
+        if domain == "sensor" and device_class == "temperature":
+            entities.append({
+                "entity_id": entity_id,
+                "name": attrs.get("friendly_name", entity_id),
+                "state": row.get("state"),
+                "unit": attrs.get("unit_of_measurement"),
+                "device_class": device_class,
+            })
+        elif domain == "climate":
+            entities.append({
+                "entity_id": entity_id,
+                "name": attrs.get("friendly_name", entity_id),
+                "state": row.get("state"),
+                "temperature": attrs.get("current_temperature"),
+                "target_temperature": attrs.get("temperature"),
+                "unit": attrs.get("temperature_unit", "°C"),
+                "hvac_mode": attrs.get("hvac_mode"),
+            })
+    return entities
+
+
 async def get_context():
     rows = await states()
     registry = await registry_data()
