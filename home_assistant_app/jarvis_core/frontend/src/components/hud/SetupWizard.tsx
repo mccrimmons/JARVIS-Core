@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle, ExternalLink, RefreshCw, Settings2, X } from 'lucide-react';
 import './SetupWizard.css';
 
 type Health = {
+  version?: string;
   providers?: {
     openrouter?: { configured?: boolean; model?: string | null };
     ollama?: { configured?: boolean; reachable?: boolean; model?: string | null; available_models?: unknown[] };
@@ -26,19 +27,23 @@ export function SetupWizard() {
   const [cloudNote, setCloudNote] = useState('Not checked yet');
   const [loading, setLoading] = useState(false);
   const [lastChecked, setLastChecked] = useState<string | null>(null);
+  const requestId = useRef(0);
 
   const refresh = useCallback(async () => {
+    const currentRequest = ++requestId.current;
     setLoading(true);
     try {
       const response = await fetch('/api/health', { cache: 'no-store' });
       if (!response.ok) throw new Error(`Health check returned HTTP ${response.status}`);
       const data = await response.json() as Health;
+      if (currentRequest !== requestId.current) return;
       setHealth(data);
       if (data.providers?.openrouter?.configured) {
         try {
           const modelsResponse = await fetch('/api/openrouter/models', { cache: 'no-store' });
           if (!modelsResponse.ok) throw new Error(`OpenRouter returned HTTP ${modelsResponse.status}`);
           const models = await modelsResponse.json();
+          if (currentRequest !== requestId.current) return;
           setCloudTest(models.configured && Array.isArray(models.items) ? 'pass' : 'fail');
           setCloudNote(models.configured ? 'API key accepted and model catalogue retrieved.' : 'API key is not configured.');
         } catch (error) {
@@ -49,13 +54,14 @@ export function SetupWizard() {
         setCloudTest('warn');
         setCloudNote('Add an API key in the Home Assistant app configuration to test OpenRouter.');
       }
-      setLastChecked(new Date().toLocaleTimeString());
+      if (currentRequest === requestId.current) setLastChecked(new Date().toLocaleTimeString());
     } catch (error) {
+      if (currentRequest !== requestId.current) return;
       setHealth(null);
       setCloudTest('fail');
       setCloudNote(error instanceof Error ? error.message : 'Could not reach the JARVIS backend.');
     } finally {
-      setLoading(false);
+      if (currentRequest === requestId.current) setLoading(false);
     }
   }, []);
 
@@ -67,9 +73,9 @@ export function SetupWizard() {
 
   const ollama = health?.providers?.ollama;
   const ha = health?.home_assistant;
-  const ollamaStatus: Check = ollama?.reachable ? 'pass' : ollama?.configured ? 'fail' : 'warn';
-  const haStatus: Check = ha?.connected ? 'pass' : 'fail';
-  const complete = Boolean(ollama?.reachable && cloudTest === 'pass' && ha?.connected);
+  const ollamaStatus: Check = !health ? 'warn' : ollama?.reachable ? 'pass' : ollama?.configured ? 'fail' : 'warn';
+  const haStatus: Check = !health ? 'warn' : ha?.connected ? 'pass' : 'fail';
+  const complete = Boolean(ollama?.reachable && ha?.connected);
 
   const dismiss = () => {
     setOpen(false);
@@ -90,7 +96,7 @@ export function SetupWizard() {
               <div>
                 <span className="setup-kicker">J.A.R.V.I.S. // INITIALISATION</span>
                 <h2 id="setup-title">System setup</h2>
-                <p>Connect the local intelligence, cloud intelligence and Home Assistant bridge.</p>
+                <p>Check local intelligence, optional cloud access and the Home Assistant bridge.</p>
               </div>
               <button type="button" className="setup-close" onClick={dismiss} aria-label="Close setup"><X size={18} /></button>
             </header>
@@ -105,7 +111,7 @@ export function SetupWizard() {
                 <Status status={ollamaStatus} />
                 <div className="setup-check-copy">
                   <strong>Local intelligence · Ollama</strong>
-                  <span>{ollama?.reachable ? `Connected · ${ollama.available_models?.length ?? 0} models discovered` : ollama?.configured ? 'Configured but not reachable' : 'Not configured'}</span>
+                  <span>{!health ? 'Status unavailable · backend health check failed' : ollama?.reachable ? `Connected · ${ollama.available_models?.length ?? 0} models discovered` : ollama?.configured ? 'Configured but not reachable' : 'Missing Ollama URL or model in app options'}</span>
                   <small>{ollama?.model ? `Selected model: ${ollama.model}` : 'Enter the Dell Ollama URL and model in app configuration.'}</small>
                 </div>
                 <span className={`setup-state setup-${ollamaStatus}`}>{ollamaStatus === 'pass' ? 'READY' : ollamaStatus === 'fail' ? 'CHECK' : 'SETUP'}</span>
@@ -114,9 +120,9 @@ export function SetupWizard() {
               <article className="setup-check">
                 <Status status={cloudTest} />
                 <div className="setup-check-copy">
-                  <strong>Cloud intelligence · OpenRouter</strong>
+                  <strong>Cloud intelligence · OpenRouter <em className="setup-optional">OPTIONAL</em></strong>
                   <span>{health?.providers?.openrouter?.configured ? cloudNote : 'Not configured'}</span>
-                  <small>{health?.providers?.openrouter?.model ? `Configured model: ${health.providers.openrouter.model}` : 'Optional, but required for cloud-powered conversations.'}</small>
+                  <small>{health?.providers?.openrouter?.model ? `Configured model: ${health.providers.openrouter.model}` : 'Optional. Only needed for cloud-powered conversations.'}</small>
                 </div>
                 <span className={`setup-state setup-${cloudTest}`}>{cloudTest === 'pass' ? 'READY' : cloudTest === 'fail' ? 'CHECK' : 'SETUP'}</span>
               </article>
@@ -125,7 +131,7 @@ export function SetupWizard() {
                 <Status status={haStatus} />
                 <div className="setup-check-copy">
                   <strong>Home Assistant bridge</strong>
-                  <span>{ha?.connected ? `Connected · ${ha.entity_count ?? 0} entities visible` : ha?.note ?? 'Waiting for Home Assistant connection.'}</span>
+                  <span>{ha?.connected ? (ha.note ?? 'Home Assistant Core API responding.') : ha?.note ?? 'Home Assistant connection status unavailable.'}</span>
                   <small>Live device context and guarded actions are handled locally.</small>
                 </div>
                 <span className={`setup-state setup-${haStatus}`}>{haStatus === 'pass' ? 'READY' : 'CHECK'}</span>
@@ -137,14 +143,14 @@ export function SetupWizard() {
               <ol>
                 <li>Open <strong>Settings → Apps → JARVIS Core → Configuration</strong>.</li>
                 <li>Set <strong>Ollama Base URL</strong> to the Dell's reachable LAN address, for example <code>http://192.168.6.44:11434</code>, and enter the model name.</li>
-                <li>Add your <strong>OpenRouter API key</strong> and choose a model if you want cloud intelligence.</li>
+                <li>Optionally add an <strong>OpenRouter API key</strong> and choose a model for cloud conversations. Local Home Assistant features do not require it.</li>
                 <li>Save the configuration, restart the JARVIS app, then run these checks again.</li>
               </ol>
-              <p className="setup-warning">Do not use localhost for Ollama when it is running on a different computer. Never paste API keys into this page.</p>
+              <p className="setup-warning">Do not use localhost for Ollama on another computer. Never paste API keys into this page. If settings were just changed, restart the app and run checks again.</p>
             </div>
 
             <footer className="setup-footer">
-              <span>{lastChecked ? `Last checked ${lastChecked}` : 'Waiting for first check'}{complete ? ' · Core integrations ready' : ''}</span>
+              <span>{lastChecked ? `Last checked ${lastChecked}` : 'Waiting for first check'}{complete ? ' · Local core ready' : ''}{health?.version ? ` · v${health.version}` : ''}</span>
               <div>
                 <button type="button" className="setup-refresh" onClick={() => void refresh()} disabled={loading}>
                   <RefreshCw size={14} className={loading ? 'setup-spinning' : ''} /> {loading ? 'Checking…' : 'Run checks'}
