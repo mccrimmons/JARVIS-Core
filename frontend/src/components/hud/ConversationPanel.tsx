@@ -71,8 +71,20 @@ export function ConversationPanel() {
   const feedRef = useRef<HTMLDivElement>(null);
 
   const lastSpokenId = useRef<string | null>([...messages].reverse().find((message) => message.role === 'assistant')?.id ?? null);
-  const speechAudio = useRef<HTMLAudioElement | null>(null);
-  const speechAudioUrl = useRef<string | null>(null);
+  const speechContext = useRef<AudioContext | null>(null);
+  const speechSource = useRef<AudioBufferSourceNode | null>(null);
+
+  const unlockSpeechAudio = () => {
+    if (!window.AudioContext) return;
+    if (!speechContext.current || speechContext.current.state === 'closed') {
+      speechContext.current = new window.AudioContext();
+    }
+    if (speechContext.current.state === 'suspended') {
+      void speechContext.current.resume().catch((error) => {
+        console.warn('JARVIS audio context could not resume:', error);
+      });
+    }
+  };
 
   useEffect(() => {
     if (!voice.micActive) return;
@@ -83,36 +95,91 @@ export function ConversationPanel() {
     let silentOutput: GainNode | null = null;
     let stopTimer: ReturnType<typeof setTimeout> | null = null;
     const chunks: Float32Array[] = [];
+    const preRoll: Float32Array[] = [];
+    let preRollSamples = 0;
     let capturedSamples = 0;
+    let voicedSamples = 0;
+    let silentSamples = 0;
+    let speechDetected = false;
+    let stopRequested = false;
     const maxRecordingSeconds = 30;
+    const silenceSeconds = 0.85;
+    const preRollSeconds = 0.3;
+    const minSpeechSeconds = 0.25;
+    const speechThreshold = 0.01;
+
+    const stopCapture = () => {
+      if (stopRequested) return;
+      stopRequested = true;
+      toggleMic();
+    };
+
     const start = async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
         if (!active) { stream.getTracks().forEach((track) => track.stop()); return; }
-        context = new AudioContext();
+        context = speechContext.current && speechContext.current.state !== 'closed'
+          ? speechContext.current
+          : new AudioContext();
+        speechContext.current = context;
+        await context.resume();
         const source = context.createMediaStreamSource(stream);
         processor = context.createScriptProcessor(4096, 1, 1);
         const maxSamples = Math.floor(context.sampleRate * maxRecordingSeconds);
+        const preRollLimit = Math.floor(context.sampleRate * preRollSeconds);
+        const silenceLimit = Math.floor(context.sampleRate * silenceSeconds);
+
         processor.onaudioprocess = (event) => {
-          if (!active || capturedSamples >= maxSamples) return;
-          const available = maxSamples - capturedSamples;
-          const frame = event.inputBuffer.getChannelData(0);
-          const length = Math.min(frame.length, available);
-          chunks.push(new Float32Array(frame.subarray(0, length)));
-          capturedSamples += length;
-          if (capturedSamples >= maxSamples) toggleMic();
+          if (!active || stopRequested) return;
+          const frame = new Float32Array(event.inputBuffer.getChannelData(0));
+          let energy = 0;
+          for (let index = 0; index < frame.length; index++) energy += frame[index] * frame[index];
+          const rms = Math.sqrt(energy / Math.max(1, frame.length));
+          const voiced = rms >= speechThreshold;
+
+          if (!speechDetected) {
+            preRoll.push(frame);
+            preRollSamples += frame.length;
+            while (preRollSamples > preRollLimit && preRoll.length > 1) {
+              preRollSamples -= preRoll.shift()!.length;
+            }
+            if (voiced) {
+              speechDetected = true;
+              chunks.push(...preRoll);
+              capturedSamples = preRollSamples;
+              voicedSamples += frame.length;
+              preRoll.length = 0;
+              preRollSamples = 0;
+            }
+          } else {
+            chunks.push(frame);
+            capturedSamples += frame.length;
+            if (voiced) {
+              voicedSamples += frame.length;
+              silentSamples = 0;
+            } else {
+              silentSamples += frame.length;
+            }
+            if (silentSamples >= silenceLimit) stopCapture();
+          }
+
+          if (capturedSamples >= maxSamples) stopCapture();
         };
+
         source.connect(processor);
         // Keep ScriptProcessor active without routing live microphone audio to the speakers.
         silentOutput = context.createGain();
         silentOutput.gain.value = 0;
         processor.connect(silentOutput);
         silentOutput.connect(context.destination);
-        stopTimer = setTimeout(() => { if (active) toggleMic(); }, maxRecordingSeconds * 1000);
+        stopTimer = setTimeout(stopCapture, maxRecordingSeconds * 1000);
       } catch (error) {
         reportVoiceError(error instanceof Error ? error.message : 'Microphone permission was denied.');
       }
     };
+
     void start();
     return () => {
       active = false;
@@ -121,54 +188,63 @@ export function ConversationPanel() {
       if (silentOutput) silentOutput.disconnect();
       if (stream) stream.getTracks().forEach((track) => track.stop());
       const rate = context?.sampleRate ?? 48000;
-      if (context) void context.close();
-      if (capturedSamples) {
-        setVoicePipelineState('processing');
-        try {
-          const input = new Float32Array(capturedSamples);
-          let inputOffset = 0;
-          for (const chunk of chunks) {
-            input.set(chunk, inputOffset);
-            inputOffset += chunk.length;
-          }
-          const pcm = resampleToPcm16(input, rate);
-          if (pcm.length === 0) throw new Error('The microphone recording was too short to process.');
-          const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 120000);
-          fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: pcm.buffer as ArrayBuffer,
-            signal: controller.signal,
-          })
-            .then(async (response) => {
-              if (response.ok) return response.json();
-              const body = await response.text();
-              let detail = body;
-              try {
-                const parsed = JSON.parse(body) as { detail?: string };
-                detail = parsed.detail || body;
-              } catch {
-                // Preserve plain-text errors returned by a proxy or older backend.
-              }
-              throw new Error(detail || 'Speech recognition failed.');
-            })
-            .then((result: { text?: string }) => {
-              const transcript = result.text?.trim();
-              if (!transcript) throw new Error('Whisper returned an empty transcript.');
-              sendMessage(transcript, provider, cloudModel || undefined);
-              setVoicePipelineState('idle');
-            })
-            .catch((error: unknown) => {
-              reportVoiceError(error instanceof Error && error.name === 'AbortError'
-                ? 'Speech recognition timed out. Please try again.'
-                : error instanceof Error ? error.message : 'Speech recognition failed.');
-            })
-            .finally(() => clearTimeout(timeout));
-        } catch (error) {
-          reportVoiceError(error instanceof Error ? error.message : 'The microphone recording could not be processed.');
+      // Keep the shared AudioContext alive for speech output after capture ends.
+
+      if (!speechDetected || voicedSamples < Math.floor(rate * minSpeechSeconds)) {
+        reportVoiceError("I didn't detect enough speech. Move closer to the microphone and try again.");
+        return;
+      }
+
+      setVoicePipelineState('processing');
+      try {
+        const input = new Float32Array(capturedSamples);
+        let inputOffset = 0;
+        for (const chunk of chunks) {
+          input.set(chunk, inputOffset);
+          inputOffset += chunk.length;
         }
+        const pcm = resampleToPcm16(input, rate);
+        if (pcm.length === 0) throw new Error('The microphone recording was too short to process.');
+        const url = new URL('./api/voice/transcribe?sample_rate=16000', document.baseURI);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000);
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: pcm.buffer as ArrayBuffer,
+          signal: controller.signal,
+        })
+          .then(async (response) => {
+            if (response.ok) return response.json();
+            const body = await response.text();
+            let detail = body;
+            try {
+              const parsed = JSON.parse(body) as { detail?: string };
+              detail = parsed.detail || body;
+            } catch {
+              // Preserve plain-text errors returned by a proxy or older backend.
+            }
+            throw new Error(detail || 'Speech recognition failed.');
+          })
+          .then((result: { text?: string }) => {
+            const transcript = result.text?.trim();
+            if (!transcript) throw new Error('Whisper returned an empty transcript.');
+            console.info('JARVIS voice capture transcribed:', {
+              recordingSeconds: Number((capturedSamples / rate).toFixed(2)),
+              voicedSeconds: Number((voicedSamples / rate).toFixed(2)),
+              transcriptCharacters: transcript.length,
+            });
+            sendMessage(transcript, provider, cloudModel || undefined);
+            setVoicePipelineState('idle');
+          })
+          .catch((error: unknown) => {
+            reportVoiceError(error instanceof Error && error.name === 'AbortError'
+              ? 'Speech recognition timed out. Please try again.'
+              : error instanceof Error ? error.message : 'Speech recognition failed.');
+          })
+          .finally(() => clearTimeout(timeout));
+      } catch (error) {
+        reportVoiceError(error instanceof Error ? error.message : 'The microphone recording could not be processed.');
       }
     };
   }, [voice.micActive]);
@@ -177,23 +253,18 @@ export function ConversationPanel() {
     let active = true;
     const controller = new AbortController();
 
-    const releaseAudio = (audio?: HTMLAudioElement, audioUrl?: string) => {
-      const currentAudio = audio ?? speechAudio.current;
-      const currentUrl = audioUrl ?? speechAudioUrl.current;
-
-      if (currentAudio) {
-        currentAudio.pause();
-        currentAudio.removeAttribute('src');
-        currentAudio.load();
-        if (speechAudio.current === currentAudio) speechAudio.current = null;
+    const releaseAudio = (stop = true) => {
+      const current = speechSource.current;
+      if (!current) return;
+      current.onended = null;
+      if (stop) {
+        try { current.stop(); } catch { /* The source may already have ended. */ }
       }
-      if (currentUrl) {
-        URL.revokeObjectURL(currentUrl);
-        if (speechAudioUrl.current === currentUrl) speechAudioUrl.current = null;
-      }
+      current.disconnect();
+      if (speechSource.current === current) speechSource.current = null;
     };
 
-    // Stop and release any previous reply before starting another one.
+    // Stop any previous reply before starting another one.
     releaseAudio();
 
     const latest = [...messages].reverse().find((message) => message.role === 'assistant');
@@ -223,39 +294,42 @@ export function ConversationPanel() {
         }
         throw new Error(detail || 'Speech output failed');
       })
-      .then((blob) => {
+      .then(async (blob) => {
         if (!active) return;
-        const audioUrl = URL.createObjectURL(blob);
-        const audio = new Audio(audioUrl);
-        speechAudio.current = audio;
-        speechAudioUrl.current = audioUrl;
-        setVoicePipelineState('speaking');
+        const audioContext = speechContext.current;
+        if (!audioContext) {
+          throw new Error('Audio playback is locked. Click Send or the microphone button once, then try again.');
+        }
+        if (audioContext.state !== 'running') await audioContext.resume();
+        const audioBuffer = await audioContext.decodeAudioData(await blob.arrayBuffer());
+        if (!active) return;
 
-        const finishPlayback = () => {
-          releaseAudio(audio, audioUrl);
+        const source = audioContext.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(audioContext.destination);
+        speechSource.current = source;
+        setVoicePipelineState('speaking');
+        source.onended = () => {
+          if (speechSource.current === source) {
+            source.disconnect();
+            speechSource.current = null;
+          }
           if (active) setVoicePipelineState('idle');
         };
-        audio.onended = finishPlayback;
-        audio.onerror = () => {
-          releaseAudio(audio, audioUrl);
-          if (active) reportVoiceError('The speech audio could not be played.');
-        };
-
-        void audio.play()
-          .then(() => {
-            if (active) lastSpokenId.current = latest.id;
-          })
-          .catch((error: unknown) => {
-            if (!active) return;
-            releaseAudio(audio, audioUrl);
-            reportVoiceError('Speech playback could not start. Check browser audio permissions and try again.');
-            console.warn('JARVIS speech playback could not start:', error);
-          });
+        source.start(0);
+        lastSpokenId.current = latest.id;
+        console.info('JARVIS speech playback started:', {
+          mimeType: blob.type || 'unknown',
+          bytes: blob.size,
+          durationSeconds: Number(audioBuffer.duration.toFixed(2)),
+          sampleRate: audioBuffer.sampleRate,
+        });
       })
       .catch((error: unknown) => {
         if (!active || (error instanceof Error && error.name === 'AbortError')) return;
-        reportVoiceError(error instanceof Error ? error.message : 'Speech output failed.');
-        console.warn('JARVIS speech output failed:', error);
+        const detail = error instanceof Error ? error.message : 'Unknown browser audio error';
+        reportVoiceError(`Speech playback failed: ${detail}`);
+        console.warn('JARVIS speech playback failed:', error);
       });
 
     return () => {
@@ -274,6 +348,7 @@ export function ConversationPanel() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
+    unlockSpeechAudio();
     sendMessage(input, provider, cloudModel || undefined);
     setInput('');
   };
@@ -300,7 +375,7 @@ export function ConversationPanel() {
           <button
             type="button"
             className={`hud-icon-btn ${voice.micActive ? 'is-armed' : ''}`}
-            onClick={toggleMic}
+            onClick={() => { unlockSpeechAudio(); toggleMic(); }}
             title="Start or stop microphone capture using Home Assistant Assist"
             aria-label="Toggle microphone"
           >
