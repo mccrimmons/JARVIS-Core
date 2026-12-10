@@ -36,7 +36,9 @@ def recent_messages(conversation_id, provider=None, limit=12):
     query = "SELECT role, content FROM messages WHERE conversation_id=?"
     params = [conversation_id]
     if provider == "cloud":
-        query += " AND NOT (role='assistant' AND provider IN ('local', 'home_assistant'))"
+        query += " AND provider='cloud'"
+    elif provider == "local":
+        query += " AND provider IN ('local', 'home_assistant')"
     query += " ORDER BY created_at DESC LIMIT ?"
     params.append(limit)
     with connect() as db:
