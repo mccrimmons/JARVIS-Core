@@ -33,14 +33,14 @@ export function SetupWizard() {
     const currentRequest = ++requestId.current;
     setLoading(true);
     try {
-      const response = await fetch('/api/health', { cache: 'no-store' });
+      const response = await fetch(new URL('./api/health', document.baseURI), { cache: 'no-store' });
       if (!response.ok) throw new Error(`Health check returned HTTP ${response.status}`);
       const data = await response.json() as Health;
       if (currentRequest !== requestId.current) return;
       setHealth(data);
       if (data.providers?.openrouter?.configured) {
         try {
-          const modelsResponse = await fetch('/api/openrouter/models', { cache: 'no-store' });
+          const modelsResponse = await fetch(new URL('./api/openrouter/models', document.baseURI), { cache: 'no-store' });
           if (!modelsResponse.ok) throw new Error(`OpenRouter returned HTTP ${modelsResponse.status}`);
           const models = await modelsResponse.json();
           if (currentRequest !== requestId.current) return;
