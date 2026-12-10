@@ -130,7 +130,6 @@ export function ConversationPanel() {
         const maxSamples = Math.floor(context.sampleRate * maxRecordingSeconds);
         const preRollLimit = Math.floor(context.sampleRate * preRollSeconds);
         const silenceLimit = Math.floor(context.sampleRate * silenceSeconds);
-        const minSpeechSamples = Math.floor(context.sampleRate * minSpeechSeconds);
 
         processor.onaudioprocess = (event) => {
           if (!active || stopRequested) return;
