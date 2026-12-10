@@ -17,7 +17,7 @@ from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.2.6")
+app = FastAPI(title="JARVIS Core", version="0.2.7")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -84,6 +84,10 @@ def is_temperature_question(message):
 
 
 def route_provider(requested, message, options):
+    # Household intent is a hard privacy boundary, not a user-selectable
+    # provider preference. Never send household prompts to a cloud provider.
+    if _household_intent(message):
+        return "local"
     if requested in ("local", "cloud"):
         return requested
     preferred = "local" if _household_intent(message) else (
