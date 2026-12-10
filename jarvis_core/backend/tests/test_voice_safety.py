@@ -3,7 +3,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.assist_voice import AssistVoiceError, transcribe
-from app.main import HAConfirmation
+from app.main import HAConfirmation, route_provider
 
 
 def test_transcribe_rejects_unexpected_sample_rate():
@@ -56,3 +56,33 @@ def test_tts_rejects_non_proxy_url_paths():
 
     with pytest.raises(AssistVoiceError, match="unsupported speech-audio URL"):
         _supervisor_tts_url("http://example.com/private/file.mp3")
+
+
+
+def test_tts_download_auth_uses_supervisor_bearer_token(monkeypatch):
+    from app.assist_voice import _tts_download_headers
+
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "test-supervisor-token")
+    assert _tts_download_headers() == {
+        "Authorization": "Bearer test-supervisor-token"
+    }
+
+
+def test_household_requests_are_forced_to_local_even_when_cloud_requested():
+    options = {
+        "ollama_base_url": "http://ollama:11434",
+        "ollama_model": "qwen2.5:3b-instruct-16k",
+        "openrouter_api_key": "configured",
+        "openrouter_model": "openrouter/free",
+    }
+    assert route_provider("cloud", "What's the temperature in the kitchen?", options) == "local"
+
+
+def test_general_requests_can_still_use_cloud_when_requested():
+    options = {
+        "ollama_base_url": "http://ollama:11434",
+        "ollama_model": "qwen2.5:3b-instruct-16k",
+        "openrouter_api_key": "configured",
+        "openrouter_model": "openrouter/free",
+    }
+    assert route_provider("cloud", "Explain how transformer models work.", options) == "cloud"

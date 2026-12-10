@@ -1,5 +1,5 @@
 name: "JARVIS Core"
-version: "0.2.6"
+version: "0.2.7"
 slug: "jarvis_core"
 description: "JARVIS coordinator with Home Assistant awareness, guarded device actions, and persistent conversation memory."
 arch:
