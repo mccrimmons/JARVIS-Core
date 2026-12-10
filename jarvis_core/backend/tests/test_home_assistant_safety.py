@@ -328,3 +328,17 @@ def test_failed_local_turn_is_removed_from_history(monkeypatch):
             content="What is the current temperature in the house?", provider="local"
         )))
     assert len(deleted) == 1
+
+
+def test_home_assistant_health_check_uses_core_api_root_only(monkeypatch):
+    calls = []
+
+    async def fake_request(method, path, **kwargs):
+        calls.append((method, path))
+        return {"message": "API running."}
+
+    monkeypatch.setattr(ha, "request", fake_request)
+    result = run(ha.check_connection())
+
+    assert result == {"connected": True, "note": "Home Assistant Core API responding."}
+    assert calls == [("GET", "")]
