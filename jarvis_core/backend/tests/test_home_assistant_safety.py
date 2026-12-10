@@ -249,7 +249,7 @@ def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
     })
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_temperature_context", one_context)
+    monkeypatch.setattr(main.ha, "get_context", one_context)
     monkeypatch.setattr(main, "ollama_chat", answer_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -319,7 +319,7 @@ def test_failed_local_turn_is_removed_from_history(monkeypatch):
     monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(main, "delete_message", lambda message_id: deleted.append(message_id))
     monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
-    monkeypatch.setattr(main.ha, "get_temperature_context", fake_context)
+    monkeypatch.setattr(main.ha, "get_context", fake_context)
     monkeypatch.setattr(main, "ollama_chat", fail_local)
     monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
@@ -337,8 +337,79 @@ def test_home_assistant_health_check_uses_core_api_root_only(monkeypatch):
         calls.append((method, path))
         return {"message": "API running."}
 
+    async def fake_states():
+        return [{"entity_id": "sensor.room_temperature"}]
+
+    async def fake_registry():
+        return {
+            "config/entity_registry/list": [],
+            "config/device_registry/list": [],
+            "config/area_registry/list": [{"area_id": "bedroom", "name": "Bedroom"}],
+        }
+
     monkeypatch.setattr(ha, "request", fake_request)
+    monkeypatch.setattr(ha, "states", fake_states)
+    monkeypatch.setattr(ha, "registry_data", fake_registry)
     result = run(ha.check_connection())
 
-    assert result == {"connected": True, "note": "Home Assistant Core API responding."}
+    assert result == {
+        "connected": True,
+        "context_available": True,
+        "entity_count": 1,
+        "area_count": 1,
+        "note": "Home Assistant API, live states and room/device registries responding.",
+    }
     assert calls == [("GET", "")]
+
+
+
+@pytest.mark.parametrize("prompt", [
+    "whats the current temp in Blairs bedroom?",
+    "What's the current temperature in Blair's bedroom?",
+    "Is the living room lamp on?",
+    "Is the bedroom bulb switched off?",
+    "What is the temperature in the lounge?",
+])
+def test_household_language_routes_to_local_ha_context(prompt):
+    assert main.requires_ha_context(prompt) is True
+    assert main.route_provider("auto", prompt, {
+        "ollama_base_url": "http://ollama.local:11434",
+        "ollama_model": "test-local-model",
+        "openrouter_api_key": "test-key",
+        "openrouter_model": "openrouter/free",
+    }) == "local"
+
+
+def test_temperature_question_uses_room_aware_context(monkeypatch):
+    calls = []
+    async def fake_context():
+        calls.append("full_context")
+        return [{
+            "entity_id": "sensor.blairs_bedroom_temperature",
+            "name": "Blair's Bedroom Temperature",
+            "domain": "sensor",
+            "state": "19.2",
+            "area": "Blair's Bedroom",
+        }]
+    async def no_broadcast(_event):
+        return None
+    async def answer_local(messages, model):
+        assert "sensor.blairs_bedroom_temperature" in str(messages)
+        return "Blair's bedroom is 19.2°C.", "test-local-model"
+    monkeypatch.setattr(main, "get_options", lambda: {
+        "history_limit": 12,
+        "ollama_base_url": "http://ollama.local:11434",
+        "ollama_model": "test-local-model",
+    })
+    monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
+    monkeypatch.setattr(main.ha, "get_context", fake_context)
+    monkeypatch.setattr(main, "ollama_chat", answer_local)
+    monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "broadcast", no_broadcast)
+    result = run(main.process_chat(main.ChatPrompt(
+        content="whats the current temp in Blairs bedroom?",
+        provider="auto",
+    )))
+    assert result["provider"] == "local"
+    assert calls == ["full_context"]
