@@ -17,7 +17,7 @@ from . import assist_voice
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("jarvis")
-app = FastAPI(title="JARVIS Core", version="0.2.4")
+app = FastAPI(title="JARVIS Core", version="0.2.5")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 clients: set[WebSocket] = set()
@@ -56,46 +56,31 @@ def provider_is_configured(provider, options, local_model=None, cloud_model=None
     )
 
 
-def requires_ha_context(message):
-    text = message.lower()
-    # Explicitly saying not to use HA must not trigger a live context lookup.
+def _household_intent(message):
+    """Recognise ordinary household/device language that requires live HA data."""
+    text = re.sub(r"[^a-z0-9_']+", " ", message.lower()).strip()
     if re.search(r"\b(?:do not|don't|dont)\s+(?:use|access|check|query)\s+(?:home assistant|ha)\b", text):
         return False
-    local_terms = (
-        "home assistant", "lights", "light ", "switch", "socket", "plug",
-        "temperature", "thermostat", "door", "gate", "window", "washing machine",
-        "dishwasher", "garden", "rain", "sensor", "automation", "script", "scene",
-        "turn on", "turn off",
+    patterns = (
+        r"\b(?:home assistant|ha)\b",
+        r"\b(?:light|lights|lamp|lamps|bulb|bulbs|switch|socket|plug)s?\b",
+        r"\b(?:temperature|temp|thermostat|thermostats|heating|hvac)\b",
+        r"\b(?:door|gate|window|curtain|blind|lock)s?\b",
+        r"\b(?:washing machine|dishwasher|dryer|oven|fridge|freezer)\b",
+        r"\b(?:garden|rain|sensor|automation|script|scene)s?\b",
+        r"\b(?:bedroom|bathroom|kitchen|living room|lounge|hallway|office|sunroom|nursery)\b",
+        r"\b(?:turn on|turn off|switch on|switch off|is .* on|is .* off)\b",
+        r"\b(?:what is|what's|whats|check|tell me)\b.*\b(?:on|off|open|closed|running|available)\b",
     )
-    return any(term in text for term in local_terms)
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def requires_ha_context(message):
+    return _household_intent(message)
 
 
 def is_temperature_question(message):
-    text = message.lower()
-    return any(term in text for term in (
-        "temperature", "how warm", "how cold", "what's the temp",
-        "whats the temp", "current temp", "room temp",
-    ))
-
-
-def route_provider(requested, message, options):
-    if requested in ("local", "cloud"):
-        return requested
-    local_terms = (
-        "home assistant", "lights", "light ", "switch", "socket", "plug",
-        "temperature", "thermostat", "door", "gate", "window", "washing machine",
-        "dishwasher", "garden", "rain", "sensor", "automation", "script", "scene",
-        "turn on", "turn off",
-    )
-    preferred = "local" if any(term in message.lower() for term in local_terms) else (
-        "cloud" if options.get("openrouter_api_key") else "local"
-    )
-    alternative = "cloud" if preferred == "local" else "local"
-    if provider_is_configured(preferred, options):
-        return preferred
-    if provider_is_configured(alternative, options):
-        return alternative
-    return preferred
+    return bool(re.search(r"\b(?:temperature|temp|thermostat|how warm|how cold)\b", message.lower()))
 
 
 async def generate_with_fallback(req, messages_by_provider, options):
