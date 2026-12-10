@@ -59,7 +59,7 @@ def provider_is_configured(provider, options, local_model=None, cloud_model=None
 def requires_ha_context(message):
     text = message.lower()
     # Explicitly saying not to use HA must not trigger a live context lookup.
-    if re.search(r"\\b(?:do not|don't|dont)\\s+(?:use|access|check|query)\\s+(?:home assistant|ha)\\b", text):
+    if re.search(r"\b(?:do not|don't|dont)\s+(?:use|access|check|query)\s+(?:home assistant|ha)\b", text):
         return False
     local_terms = (
         "home assistant", "lights", "light ", "switch", "socket", "plug",
@@ -135,7 +135,7 @@ async def process_chat(req):
     # Resolve guarded actions deterministically. Fetch live HA context only when
     # the request actually needs it, then reuse that snapshot for the local prompt.
     command = req.content.strip().lower()
-    action_match = re.match(r"^(?:(?:please|can you|could you|would you)\\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\\s+(?:the\\s+)?(.+?)(?:\\s+to\\s+(\\d+(?:\\.\\d+)?))?(?:\\s+degrees?)?$", command)
+    action_match = re.match(r"^(?:(?:please|can you|could you|would you)\s+)?(turn on|turn off|switch on|switch off|toggle|activate|set)\s+(?:the\s+)?(.+?)(?:\s+to\s+(\d+(?:\.\d+)?))?(?:\s+degrees?)?$", command)
     needs_ha_context = bool(action_match) or (selected == "local" and requires_ha_context(req.content))
     entities_for_action = None
     context_error = None
