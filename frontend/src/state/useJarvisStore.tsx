@@ -606,13 +606,13 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const reportVoiceError = useCallback((message: string) => {
     dispatch({ type: 'SET_VOICE', patch: { micActive: false, pipelineState: 'error' } });
     activityEngine.emit({
-      type: 'chat.message',
+      type: 'timeline.log',
       timestamp: Date.now(),
       source: state.backend.mode,
       payload: {
-        id: `voice-error-${Date.now()}`,
-        role: 'system',
-        content: `Voice error: ${message}`,
+        domainId: 'communication',
+        title: 'Voice pipeline error',
+        detail: message,
       },
     });
   }, [state.backend.mode]);
