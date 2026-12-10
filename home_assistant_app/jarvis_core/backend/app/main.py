@@ -179,6 +179,15 @@ async def process_chat(req):
     local_messages += local_history
     messages_by_provider = {"local": local_messages, "cloud": cloud_messages}
 
+    sequence_id = str(uuid.uuid4())
+    await broadcast(event("sequence.start", {
+        "sequenceId": sequence_id, "title": "Live request pipeline",
+        "trigger": f"{selected.upper()} conversation request",
+    }))
+    await broadcast(event("sequence.step", {
+        "sequenceId": sequence_id, "stepIndex": 0, "from": "user", "to": "core",
+        "action": "Accept request and select provider",
+    }))
     await broadcast(event("domain.state", {
         "domainId": "core", "activation": 0.92, "status": "active",
         "currentTask": f"Routing request to {selected} intelligence",
@@ -213,6 +222,13 @@ async def process_chat(req):
     await broadcast(event("domain.state", {
         "domainId": "communication", "activation": 0.85, "status": "active",
         "currentTask": f"Response delivered via {actual_provider}{' (fallback)' if fallback_used else ''}",
+    }))
+    await broadcast(event("sequence.step", {
+        "sequenceId": sequence_id, "stepIndex": 1, "from": "core", "to": "communication",
+        "action": f"Deliver response via {actual_provider} ({model})",
+    }))
+    await broadcast(event("sequence.complete", {
+        "sequenceId": sequence_id, "summary": "Provider response delivered to the conversation.",
     }))
     await broadcast(event("chat.message", {
         "id": mid, "role": "assistant", "content": answer,

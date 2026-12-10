@@ -11,7 +11,7 @@ export function NeuralSequencePanel() {
   return (
     <HudPanel
       title="Neural Activity Sequence"
-      subtitle="Inter-Domain Process Trace"
+      subtitle={backend.mode === 'live' ? 'Live request routing events' : 'Simulated process trace'}
       badge={activeSequence?.source ?? backend.mode}
       className="panel-sequence"
     >
@@ -21,6 +21,7 @@ export function NeuralSequencePanel() {
             key={sc.id}
             type="button"
             className="scenario-btn"
+            disabled={backend.mode === 'live'}
             onClick={() => triggerScenario(sc.id)}
             title={sc.description}
           >
@@ -78,7 +79,7 @@ export function NeuralSequencePanel() {
         </div>
       ) : (
         <div className="empty-hud-note">
-          Awaiting neural activity event. Select a scenario or send a prompt.
+          {backend.mode === 'live' ? 'Waiting for the next live backend request.' : 'Awaiting activity. Select a scenario or send a prompt.'}
         </div>
       )}
     </HudPanel>

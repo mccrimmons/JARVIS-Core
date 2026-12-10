@@ -70,7 +70,7 @@ function createInitialDomains(): Record<DomainId, DomainRuntimeState> {
   for (const domain of NEURAL_DOMAINS) {
     result[domain.id] = {
       id: domain.id,
-      activation: domain.isHub ? 0.28 : 0.14,
+      activation: 0,
       status: 'standby',
       currentTask: null,
       lastActiveAt: null,
@@ -90,8 +90,8 @@ const INITIAL_STATE: JarvisState = {
       id: 'init-0',
       timestamp: Date.now(),
       domainId: 'core',
-      title: 'HUD Initialised (Simulated Mode)',
-      detail: '3D neural interface ready. FastAPI, Ollama, and Whisper/Piper backends not yet connected.',
+      title: 'Control centre initialised',
+      detail: 'Waiting for live backend telemetry. Simulation controls are available while disconnected.',
       source: 'simulated',
     },
   ],
@@ -100,7 +100,7 @@ const INITIAL_STATE: JarvisState = {
       id: 'welcome-1',
       role: 'system',
       content:
-        'J.A.R.V.I.S. Control Centre online in local simulation mode. Neural routing sequences below are simulated using the canonical WebSocket event schema until the FastAPI + Ollama backend is connected.',
+        'J.A.R.V.I.S. Control Centre ready. Connect the FastAPI backend for live telemetry, or use the clearly labelled simulation controls while developing.',
       timestamp: Date.now(),
       source: 'simulated',
     },
@@ -141,6 +141,12 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
           return {
             ...state,
             backend: { ...state.backend, ...ev.payload },
+            domains: ev.payload.mode === 'live'
+              ? Object.fromEntries(NEURAL_DOMAINS.map((domain) => [domain.id, {
+                  ...state.domains[domain.id], activation: 0, status: 'standby' as const,
+                  currentTask: null, source: 'live' as const,
+                }])) as Record<DomainId, DomainRuntimeState>
+              : state.domains,
           };
 
         case 'ollama.status':
@@ -294,7 +300,7 @@ function jarvisReducer(state: JarvisState, action: InternalAction): JarvisState 
 
       for (const domain of NEURAL_DOMAINS) {
         const d = nextDomains[domain.id];
-        const floor = domain.isHub ? 0.25 : 0.14;
+        const floor = state.backend.mode === 'live' ? 0 : (domain.isHub ? 0.25 : 0.14);
         if (d.activation > floor + 0.005) {
           const nextActivation = Math.max(floor, d.activation - 0.032);
           const cooledDown = nextActivation <= floor + 0.03;
@@ -511,16 +517,18 @@ export const JarvisProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const triggerScenario = useCallback((scenarioId: string) => {
+    if (state.backend.mode === 'live') return;
     const preset = SIMULATION_SCENARIOS.find((s) => s.id === scenarioId);
     if (preset) {
       activityEngine.runSequence(preset.plan, 'simulated');
     }
-  }, []);
+  }, [state.backend.mode]);
 
   const pingDomain = useCallback((domainId: DomainId) => {
+    if (state.backend.mode === 'live') return;
     dispatch({ type: 'SELECT_DOMAIN', domainId });
     triggerDomainPing(domainId);
-  }, []);
+  }, [state.backend.mode]);
 
   const selectDomain = useCallback((domainId: DomainId | null) => {
     dispatch({ type: 'SELECT_DOMAIN', domainId });
