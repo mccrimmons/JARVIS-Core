@@ -75,9 +75,24 @@ async def states():
     return await request("GET", "states")
 
 async def check_connection():
-    """Check the Core API without downloading states or device registries."""
+    """Verify the API, live entity states and registry access used by chat context."""
     await request("GET", "")
-    return {"connected": True, "note": "Home Assistant Core API responding."}
+    rows = await states()
+    registry = await registry_data()
+    relevant = sum(
+        1 for row in rows
+        if row.get("entity_id", "").split(".", 1)[0] in {
+            "light", "switch", "scene", "climate", "sensor", "binary_sensor",
+            "fan", "cover", "media_player",
+        }
+    )
+    return {
+        "connected": True,
+        "context_available": True,
+        "entity_count": relevant,
+        "area_count": len(registry["config/area_registry/list"]),
+        "note": "Home Assistant API, live states and room/device registries responding.",
+    }
 
 
 async def get_temperature_context():
