@@ -25,21 +25,39 @@ def _token():
     return token
 
 
-async def _connect():
+async def _receive(ws, timeout=15, timeout_message="Home Assistant did not respond in time."):
     try:
-        ws = await websockets.connect(_ws_url(), max_size=20 * 1024 * 1024)
-    except (OSError, websockets.WebSocketException) as exc:
-        raise AssistVoiceError("Could not connect to the Home Assistant Assist pipeline.") from exc
-    greeting = json.loads(await ws.recv())
-    if greeting.get("type") != "auth_required":
-        await ws.close()
-        raise AssistVoiceError("Unexpected Home Assistant WebSocket handshake.")
-    await ws.send(json.dumps({"type": "auth", "access_token": _token()}))
-    auth = json.loads(await ws.recv())
-    if auth.get("type") != "auth_ok":
-        await ws.close()
-        raise AssistVoiceError("Home Assistant WebSocket authentication failed.")
-    return ws
+        return await asyncio.wait_for(ws.recv(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise AssistVoiceError(timeout_message) from exc
+
+
+async def _connect():
+    ws = None
+    try:
+        ws = await websockets.connect(
+            _ws_url(), max_size=20 * 1024 * 1024, open_timeout=10, close_timeout=5
+        )
+        greeting = json.loads(await _receive(
+            ws, 10, "Timed out waiting for the Home Assistant WebSocket handshake."
+        ))
+        if greeting.get("type") != "auth_required":
+            raise AssistVoiceError("Unexpected Home Assistant WebSocket handshake.")
+        await ws.send(json.dumps({"type": "auth", "access_token": _token()}))
+        auth = json.loads(await _receive(
+            ws, 10, "Timed out waiting for Home Assistant WebSocket authentication."
+        ))
+        if auth.get("type") != "auth_ok":
+            raise AssistVoiceError("Home Assistant WebSocket authentication failed.")
+        return ws
+    except AssistVoiceError:
+        if ws is not None:
+            await ws.close()
+        raise
+    except (OSError, asyncio.TimeoutError, websockets.WebSocketException, json.JSONDecodeError) as exc:
+        if ws is not None:
+            await ws.close()
+        raise AssistVoiceError("Could not establish the Home Assistant Assist connection.") from exc
 
 
 async def _command(ws, command):
@@ -48,9 +66,11 @@ async def _command(ws, command):
     await ws.send(json.dumps(command))
     while True:
         try:
-            response = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
-        except (asyncio.TimeoutError, json.JSONDecodeError) as exc:
-            raise AssistVoiceError("Home Assistant did not acknowledge the Assist command.") from exc
+            response = json.loads(await _receive(
+                ws, 15, "Home Assistant did not acknowledge the Assist command."
+            ))
+        except json.JSONDecodeError as exc:
+            raise AssistVoiceError("Home Assistant returned an invalid Assist acknowledgement.") from exc
         if response.get("id") != command_id:
             continue
         if not response.get("success"):
@@ -74,7 +94,9 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
         handler = None
         transcript = ""
         while True:
-            message = await ws.recv()
+            message = await _receive(
+                ws, 100, "Home Assistant speech recognition timed out. Please try again."
+            )
             if isinstance(message, bytes):
                 continue
             item = json.loads(message)
@@ -117,7 +139,9 @@ async def speak(text: str) -> tuple[bytes, str]:
         })
         output = None
         while True:
-            message = await ws.recv()
+            message = await _receive(
+                ws, 100, "Home Assistant speech generation timed out. Please try again."
+            )
             if isinstance(message, bytes):
                 continue
             item = json.loads(message)

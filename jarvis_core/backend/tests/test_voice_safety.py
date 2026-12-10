@@ -15,3 +15,20 @@ def test_confirmation_requires_a_real_boolean():
     assert HAConfirmation(action_id="abc", approved=True).approved is True
     with pytest.raises(ValidationError):
         HAConfirmation(action_id="abc", approved="false")
+
+
+
+class HangingAssistSocket:
+    async def recv(self):
+        await asyncio.sleep(1)
+
+
+def test_assist_websocket_receive_has_a_timeout():
+    from app.assist_voice import _receive
+
+    with pytest.raises(AssistVoiceError, match="timed out"):
+        asyncio.run(_receive(
+            HangingAssistSocket(),
+            timeout=0.001,
+            timeout_message="Assist pipeline timed out.",
+        ))
