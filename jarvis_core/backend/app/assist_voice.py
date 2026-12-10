@@ -1,12 +1,15 @@
 """Home Assistant Assist pipeline transport for Whisper STT and Piper TTS."""
 import asyncio
 import json
+import logging
 import os
 import uuid
 from urllib.parse import urlsplit
 
 import httpx
 import websockets
+
+log = logging.getLogger("jarvis.voice")
 
 
 class AssistVoiceError(RuntimeError):
@@ -131,7 +134,9 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
 
 
 async def speak(text: str) -> tuple[bytes, str]:
+    """Generate speech through the configured Assist pipeline and fetch it internally."""
     ws = await _connect()
+    stage = "Assist TTS pipeline"
     try:
         run_id = await _command(ws, {
             "type": "assist_pipeline/run", "start_stage": "tts", "end_stage": "tts",
@@ -153,26 +158,53 @@ async def speak(text: str) -> tuple[bytes, str]:
                 if kind == "tts-end":
                     output = data.get("tts_output") or {}
                 elif kind == "error":
-                    raise AssistVoiceError(data.get("message", "Text-to-speech failed."))
+                    raise AssistVoiceError(
+                        f"Home Assistant TTS pipeline error: {data.get('message', 'unknown pipeline error')}"
+                    )
                 elif kind == "run-end":
                     break
+
         if not output or not output.get("url") or not output.get("token"):
-            raise AssistVoiceError("Assist pipeline did not return speech audio.")
-        url = output["url"]
-        if url.startswith("/"):
-            url = "http://supervisor/core" + url
-        parsed = urlsplit(url)
-        if (parsed.scheme != "http" or parsed.hostname != "supervisor"
-                or parsed.port not in (None, 80) or parsed.username or parsed.password
-                or not parsed.path.startswith("/core/api/tts_proxy/")):
-            raise AssistVoiceError("Home Assistant returned an unexpected speech-audio URL.")
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, params={"token": output["token"]})
-            response.raise_for_status()
+            raise AssistVoiceError("Assist pipeline completed without returning a speech URL and token.")
+
+        # HA may return a relative URL or an absolute URL based on its public
+        # hostname. The add-on must fetch through the Supervisor Core proxy,
+        # not depend on the browser-facing hostname being resolvable internally.
+        returned_url = str(output["url"])
+        parsed = urlsplit(returned_url)
+        path = parsed.path if parsed.scheme or parsed.netloc else returned_url.split("?", 1)[0]
+        if path.startswith("/core/api/tts_proxy/"):
+            proxy_path = path
+        elif path.startswith("/api/tts_proxy/"):
+            proxy_path = "/core" + path
+        else:
+            raise AssistVoiceError("Home Assistant returned an unsupported speech-audio URL path.")
+
+        stage = "audio download"
+        proxy_url = "http://supervisor" + proxy_path
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=8.0), follow_redirects=False) as client:
+            response = await client.get(proxy_url, params={"token": output["token"]})
+            if response.status_code != 200:
+                raise AssistVoiceError(
+                    f"Home Assistant audio download returned HTTP {response.status_code}."
+                )
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
+            if not response.content:
+                raise AssistVoiceError("Home Assistant returned an empty speech-audio file.")
             if len(response.content) > 20 * 1024 * 1024:
                 raise AssistVoiceError("Generated speech audio exceeded the 20 MB limit.")
-            return response.content, output.get("mime_type", "audio/ogg")
+            mime_type = content_type or output.get("mime_type") or "audio/ogg"
+            if not mime_type.startswith("audio/"):
+                raise AssistVoiceError(
+                    f"Home Assistant returned a non-audio response ({mime_type})."
+                )
+            log.info("Assist TTS succeeded: mime_type=%s bytes=%d", mime_type, len(response.content))
+            return response.content, mime_type
+    except AssistVoiceError as exc:
+        log.warning("Assist TTS failed during %s: %s", stage, exc)
+        raise
     except (OSError, websockets.WebSocketException, httpx.HTTPError, json.JSONDecodeError) as exc:
-        raise AssistVoiceError("The Home Assistant speech generation or audio download failed.") from exc
+        log.exception("Assist TTS transport failure during %s", stage)
+        raise AssistVoiceError(f"Home Assistant {stage} failed ({type(exc).__name__}).") from exc
     finally:
         await ws.close()
