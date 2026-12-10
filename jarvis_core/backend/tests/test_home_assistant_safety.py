@@ -337,10 +337,28 @@ def test_home_assistant_health_check_uses_core_api_root_only(monkeypatch):
         calls.append((method, path))
         return {"message": "API running."}
 
+    async def fake_states():
+        return [{"entity_id": "sensor.room_temperature"}]
+
+    async def fake_registry():
+        return {
+            "config/entity_registry/list": [],
+            "config/device_registry/list": [],
+            "config/area_registry/list": [{"area_id": "bedroom", "name": "Bedroom"}],
+        }
+
     monkeypatch.setattr(ha, "request", fake_request)
+    monkeypatch.setattr(ha, "states", fake_states)
+    monkeypatch.setattr(ha, "registry_data", fake_registry)
     result = run(ha.check_connection())
 
-    assert result == {"connected": True, "note": "Home Assistant Core API responding."}
+    assert result == {
+        "connected": True,
+        "context_available": True,
+        "entity_count": 1,
+        "area_count": 1,
+        "note": "Home Assistant API, live states and room/device registries responding.",
+    }
     assert calls == [("GET", "")]
 
 
