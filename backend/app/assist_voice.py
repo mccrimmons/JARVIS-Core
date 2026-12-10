@@ -144,6 +144,11 @@ def _supervisor_tts_url(returned_url: str) -> str:
     raise AssistVoiceError("Home Assistant returned an unsupported speech-audio URL path.")
 
 
+def _tts_download_headers() -> dict[str, str]:
+    """Authenticate the internal TTS proxy request with the Supervisor token."""
+    return {"Authorization": f"Bearer {_token()}"}
+
+
 async def speak(text: str) -> tuple[bytes, str]:
     """Generate speech through the configured Assist pipeline and fetch it internally."""
     ws = await _connect()
@@ -184,7 +189,7 @@ async def speak(text: str) -> tuple[bytes, str]:
         stage = "audio download"
         proxy_url = _supervisor_tts_url(output["url"])
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=8.0), follow_redirects=False) as client:
-            response = await client.get(proxy_url, params={"token": output["token"]})
+            response = await client.get(proxy_url, headers=_tts_download_headers())
             if response.status_code != 200:
                 raise AssistVoiceError(
                     f"Home Assistant audio download returned HTTP {response.status_code}."
