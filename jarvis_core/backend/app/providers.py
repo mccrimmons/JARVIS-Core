@@ -29,8 +29,14 @@ async def ollama_chat(messages, model=None):
             })
             response.raise_for_status()
             return response.json()["message"]["content"], selected
+    except httpx.TimeoutException as exc:
+        raise ProviderError(
+            f"Ollama timed out after 180 seconds ({type(exc).__name__}). "
+            "Check the prompt size, model load and Ollama logs."
+        ) from exc
     except httpx.HTTPError as exc:
-        raise ProviderError(f"Ollama request failed: {exc}") from exc
+        detail = str(exc) or type(exc).__name__
+        raise ProviderError(f"Ollama request failed ({type(exc).__name__}): {detail}") from exc
     except (KeyError, ValueError) as exc:
         raise ProviderError("Ollama returned an unexpected response.") from exc
 
