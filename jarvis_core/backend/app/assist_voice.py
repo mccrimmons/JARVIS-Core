@@ -133,6 +133,17 @@ async def transcribe(pcm: bytes, sample_rate: int = 16000) -> str:
         await ws.close()
 
 
+def _supervisor_tts_url(returned_url: str) -> str:
+    """Map HA's relative or public TTS proxy URL onto the internal Supervisor route."""
+    parsed = urlsplit(str(returned_url))
+    path = parsed.path if parsed.scheme or parsed.netloc else str(returned_url).split("?", 1)[0]
+    if path.startswith("/core/api/tts_proxy/"):
+        return "http://supervisor" + path
+    if path.startswith("/api/tts_proxy/"):
+        return "http://supervisor/core" + path
+    raise AssistVoiceError("Home Assistant returned an unsupported speech-audio URL path.")
+
+
 async def speak(text: str) -> tuple[bytes, str]:
     """Generate speech through the configured Assist pipeline and fetch it internally."""
     ws = await _connect()
@@ -170,18 +181,8 @@ async def speak(text: str) -> tuple[bytes, str]:
         # HA may return a relative URL or an absolute URL based on its public
         # hostname. The add-on must fetch through the Supervisor Core proxy,
         # not depend on the browser-facing hostname being resolvable internally.
-        returned_url = str(output["url"])
-        parsed = urlsplit(returned_url)
-        path = parsed.path if parsed.scheme or parsed.netloc else returned_url.split("?", 1)[0]
-        if path.startswith("/core/api/tts_proxy/"):
-            proxy_path = path
-        elif path.startswith("/api/tts_proxy/"):
-            proxy_path = "/core" + path
-        else:
-            raise AssistVoiceError("Home Assistant returned an unsupported speech-audio URL path.")
-
         stage = "audio download"
-        proxy_url = "http://supervisor" + proxy_path
+        proxy_url = _supervisor_tts_url(output["url"])
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=8.0), follow_redirects=False) as client:
             response = await client.get(proxy_url, params={"token": output["token"]})
             if response.status_code != 200:
