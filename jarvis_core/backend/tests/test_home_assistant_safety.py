@@ -114,7 +114,7 @@ def test_confirmation_is_consumed_once(monkeypatch):
 def test_local_provider_failure_falls_back_without_sending_local_context_to_cloud(monkeypatch):
     local_messages = [
         {"role": "system", "content": "PRIVATE HA SNAPSHOT: kitchen is 19 degrees"},
-        {"role": "user", "content": "What is the kitchen temperature?"},
+        {"role": "user", "content": "Explain cloud computing."},
     ]
     cloud_messages = [
         {"role": "user", "content": "What can you tell me about the weather?"},
@@ -137,7 +137,7 @@ def test_local_provider_failure_falls_back_without_sending_local_context_to_clou
     monkeypatch.setattr(main, "openrouter_chat", answer_cloud)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
 
-    req = SimpleNamespace(provider="local", content="What is the kitchen temperature?", local_model="local-model", cloud_model="cloud-model")
+    req = SimpleNamespace(provider="local", content="Explain cloud computing.", local_model="local-model", cloud_model="cloud-model")
     answer = run(main.generate_with_fallback(
         req,
         {"local": local_messages, "cloud": cloud_messages},
@@ -148,3 +148,116 @@ def test_local_provider_failure_falls_back_without_sending_local_context_to_clou
     assert received["local"] == local_messages
     assert received["cloud"] == cloud_messages
     assert "PRIVATE HA SNAPSHOT" not in str(received["cloud"])
+
+
+def test_home_assistant_intent_does_not_fall_back_to_cloud(monkeypatch):
+    cloud_called = False
+
+    async def fail_local(messages, model):
+        raise main.ProviderError("Ollama timed out")
+
+    async def answer_cloud(messages, model):
+        nonlocal cloud_called
+        cloud_called = True
+        return "Cloud response", "test-cloud-model"
+
+    async def no_broadcast(_event):
+        return None
+
+    monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "ollama_chat", fail_local)
+    monkeypatch.setattr(main, "openrouter_chat", answer_cloud)
+    monkeypatch.setattr(main, "broadcast", no_broadcast)
+
+    req = SimpleNamespace(
+        provider="local",
+        content="What is the kitchen temperature?",
+        local_model="local-model",
+        cloud_model="cloud-model",
+    )
+    with pytest.raises(main.ProviderError, match="LOCAL: Ollama timed out"):
+        run(main.generate_with_fallback(
+            req,
+            {"local": [{"role": "user", "content": req.content}],
+             "cloud": [{"role": "user", "content": req.content}]},
+            {},
+        ))
+
+    assert cloud_called is False
+
+
+def test_explicit_instruction_not_to_use_home_assistant_skips_context():
+    assert main.requires_ha_context("Reply with exactly OK. Do not use Home Assistant.") is False
+
+
+def test_simple_local_chat_skips_home_assistant_context(monkeypatch):
+    async def unexpected_context():
+        raise AssertionError("Simple chat should not fetch Home Assistant context")
+
+    async def no_broadcast(_event):
+        return None
+
+    async def answer_local(messages, model):
+        return "OK", "test-local-model"
+
+    monkeypatch.setattr(main, "get_options", lambda: {
+        "history_limit": 12,
+        "ollama_base_url": "http://ollama.local:11434",
+        "ollama_model": "test-local-model",
+    })
+    monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
+    monkeypatch.setattr(main.ha, "get_context", unexpected_context)
+    monkeypatch.setattr(main, "ollama_chat", answer_local)
+    monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "broadcast", no_broadcast)
+
+    result = run(main.process_chat(main.ChatPrompt(
+        content="Reply with exactly OK. Do not use Home Assistant.",
+        provider="local",
+    )))
+    assert result["content"] == "OK"
+    assert result["provider"] == "local"
+
+
+def test_home_assistant_context_is_reused_for_local_prompt(monkeypatch):
+    calls = 0
+    captured = {}
+
+    async def one_context():
+        nonlocal calls
+        calls += 1
+        return [{
+            "entity_id": "sensor.kitchen_temperature",
+            "name": "Kitchen temperature",
+            "domain": "sensor",
+            "state": "19",
+            "area": "Kitchen",
+        }]
+
+    async def no_broadcast(_event):
+        return None
+
+    async def answer_local(messages, model):
+        captured["messages"] = messages
+        return "The kitchen is 19 degrees.", "test-local-model"
+
+    monkeypatch.setattr(main, "get_options", lambda: {
+        "history_limit": 12,
+        "ollama_base_url": "http://ollama.local:11434",
+        "ollama_model": "test-local-model",
+    })
+    monkeypatch.setattr(main, "add_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "recent_messages", lambda *args, **kwargs: [])
+    monkeypatch.setattr(main.ha, "get_context", one_context)
+    monkeypatch.setattr(main, "ollama_chat", answer_local)
+    monkeypatch.setattr(main, "provider_is_configured", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "broadcast", no_broadcast)
+
+    result = run(main.process_chat(main.ChatPrompt(
+        content="What is the kitchen temperature?",
+        provider="local",
+    )))
+    assert result["provider"] == "local"
+    assert calls == 1
+    assert "sensor.kitchen_temperature" in str(captured["messages"])
