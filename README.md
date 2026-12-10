@@ -1,87 +1,85 @@
 # JARVIS Core
 
-An open-source, self-hosted AI assistant prototype for Home Assistant, combining a custom React/Three.js interface with a FastAPI backend, local Ollama models and optional OpenRouter cloud reasoning.
+An experimental, self-hosted AI assistant for Home Assistant. JARVIS combines a React/Three.js interface, FastAPI backend, local Ollama intelligence and optional OpenRouter reasoning.
 
-> **Development status:** early prototype. The Home Assistant app package is experimental. Review the security notes and test on a non-critical Home Assistant instance before relying on it.
+## Included in 0.2.0
 
-## What is included
+- Home Assistant entity, device and area awareness, including live state snapshots.
+- Guarded actions for lights, switches, scenes and climate devices.
+- Persistent, expiring confirmations for consequential actions.
+- Expected-state verification after supported actions.
+- Home Assistant Assist voice input and spoken replies through the configured STT/TTS pipeline.
+- SQLite conversation history.
+- Local Ollama and OpenRouter provider routing.
 
-- React, TypeScript and Three.js HUD.
-- FastAPI backend with WebSocket events.
-- Ollama and OpenRouter provider clients.
-- SQLite persistence for conversation transcripts.
-- Home Assistant local app package using Ingress.
-- Provider selection: Auto, Local Ollama or OpenRouter.
+## Provider privacy boundary
 
-## Current limitations
+Live Home Assistant context is added only to the local Ollama request. OpenRouter receives the user's message and cloud-safe conversation history, not the live Home Assistant snapshot or local/Home Assistant-only assistant replies. If local generation fails and fallback is used, OpenRouter receives its own cloud-safe message set, not the local prompt.
 
-- Home Assistant entity access and device control are **not implemented** in this release.
-- Microphone capture, speech recognition and Piper playback are **not implemented** in this release.
-- Persistent transcripts are stored, but there is no cross-provider long-term memory system yet. Provider histories are isolated.
-- Auto provider selection uses simple keyword heuristics. It is not an intelligent privacy classifier.
-- The Home Assistant package has not yet been fully validated through a clean end-to-end install on multiple systems.
+Do not treat automatic routing as a privacy classifier. Choose Local Ollama when a request needs live household context. Keep API keys in Home Assistant app options or secure environment variables, never in frontend code.
 
-## Security and privacy
+## Install in Home Assistant
 
-- Never commit API keys, passwords, Home Assistant tokens, database files or personal configuration.
-- OpenRouter credentials belong in the Home Assistant app configuration, not in frontend code.
-- Local and cloud provider histories are isolated. Do not assume local prompts are automatically suitable for cloud processing.
-- No Home Assistant token or entity-control permission is requested by this release.
-- The Ingress interface relies on Home Assistant authentication. Keep Home Assistant itself secured and updated.
+1. Open **Settings → Apps**.
+2. Open the app-store menu and select **Repositories**.
+3. Add `https://github.com/mccrimmons/JARVIS-Core`.
+4. Wait for Home Assistant to refresh, then find **JARVIS Core** and select **Install**.
+5. In the app's Configuration tab, enter the provider settings you intend to use.
+6. Start the app and open JARVIS from the Home Assistant sidebar.
 
-## Install from the Home Assistant Add-on Store
+### Provider configuration
 
-1. In Home Assistant, open **Settings → Apps**.
-2. Open the app-store menu and choose **Repositories**.
-3. Add this repository URL:
+- **Ollama:** enter a base URL reachable from the JARVIS app container and the exact installed model name. For Ollama on another machine, use that machine's LAN address, for example `http://192.168.1.20:11434`. Do not use `localhost` unless Ollama is running inside the same container.
+- **OpenRouter:** enter the API key and model ID in the app Configuration tab. This is optional if using local Ollama only.
+- **System prompt:** adjust the assistant's behaviour in the app options.
 
-   `https://github.com/mccrimmons/JARVIS-Core`
+### Voice configuration
 
-4. Wait for Home Assistant to refresh the repository list.
-5. Find **JARVIS Core**, open it and select **Install**.
-6. Open the app configuration and enter your Ollama URL/model and, if required, your OpenRouter API key/model.
-7. Start JARVIS and open its sidebar panel.
+Configure a Home Assistant Assist pipeline with a speech-to-text provider such as Whisper and a text-to-speech provider such as Piper. Allow microphone access in the browser and open JARVIS through authenticated Home Assistant Ingress over HTTPS.
 
-The repository now includes a root-level `jarvis_core` add-on directory so Home Assistant can discover it. The original `home_assistant_app/jarvis_core` package remains in place for the existing local-app workflow.
+## Home Assistant permissions and safety
 
-> **Important:** This is still an experimental early release. Test on a non-critical Home Assistant installation first. JARVIS does not currently have Home Assistant entity access or device-control tools.
+**Important:** `homeassistant_api: true` enables a Supervisor token with administrator-level access to the Home Assistant Core API. It is not a narrowly scoped per-service token. The JARVIS allowlist and confirmation checks are application safeguards, not an independent Home Assistant permission boundary.
 
-See [the app README](jarvis_core/README.md), [deployment notes](DEPLOYMENT-NOTES.md) and [security notes](SECURITY.md).
+The app currently exposes only these action families:
+- Lights: turn on, turn off, toggle.
+- Switches: turn on, turn off, toggle.
+- Scenes: activate.
+- Climate: set temperature, set HVAC mode, turn on, turn off.
+
+Switch and climate actions, and light turn-off actions, require confirmation. Climate targets are restricted to 5°C to 30°C. Locks, alarms, covers, user administration, configuration changes and arbitrary service calls are not exposed.
+
+Keep the app updated, use Home Assistant Ingress, do not publish or forward port 8000, and do not expose the app container to untrusted networks. Test first on a non-critical Home Assistant installation. This is an experimental release, not a safety-critical controller.
+
+See [the app documentation](jarvis_core/README.md), [deployment notes](DEPLOYMENT-NOTES.md) and [security policy](SECURITY.md).
+
 ## Development
 
 Requirements: Python 3.12+ and Node.js 22+.
 
-### Backend
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
+Backend:
+```bash
 pip install -r backend/requirements.txt
 cd backend
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### Frontend
-
-In a second terminal:
-
-```powershell
+Frontend, in a second terminal:
+```bash
 cd frontend
 npm ci
 npm run dev
 ```
 
-The Vite development server proxies API and WebSocket requests to the backend. Keep provider keys in environment variables or the local Home Assistant app options. Never place secrets in Vite `VITE_` variables because those are bundled into browser assets.
+Run backend safety tests from the repository root:
+```bash
+PYTHONPATH=jarvis_core/backend pytest -q jarvis_core/backend/tests
+```
 
-## Configuration
+Run the frontend production build from `jarvis_core/frontend` with `npm ci && npm run build`.
 
-See `.env.example` for the supported local-development environment variables. In the Home Assistant app, configure providers through the app options UI.
-
-## Contributing
-
-Issues and pull requests are welcome. Please avoid including credentials, personal Home Assistant data, logs containing tokens, or private household information in public reports.
+Never commit API keys, Home Assistant tokens, database files, private household data or logs containing credentials.
 
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
-

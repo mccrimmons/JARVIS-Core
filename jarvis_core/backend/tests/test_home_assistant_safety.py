@@ -137,7 +137,7 @@ def test_local_provider_failure_falls_back_without_sending_local_context_to_clou
     monkeypatch.setattr(main, "openrouter_chat", answer_cloud)
     monkeypatch.setattr(main, "broadcast", no_broadcast)
 
-    req = SimpleNamespace(provider="local", local_model="local-model", cloud_model="cloud-model")
+    req = SimpleNamespace(provider="local", content="What is the kitchen temperature?", local_model="local-model", cloud_model="cloud-model")
     answer = run(main.generate_with_fallback(
         req,
         {"local": local_messages, "cloud": cloud_messages},
