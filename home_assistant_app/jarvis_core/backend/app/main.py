@@ -83,6 +83,20 @@ def is_temperature_question(message):
     return bool(re.search(r"\b(?:temperature|temp|thermostat|how warm|how cold)\b", message.lower()))
 
 
+def route_provider(requested, message, options):
+    if requested in ("local", "cloud"):
+        return requested
+    preferred = "local" if _household_intent(message) else (
+        "cloud" if options.get("openrouter_api_key") else "local"
+    )
+    alternative = "cloud" if preferred == "local" else "local"
+    if provider_is_configured(preferred, options):
+        return preferred
+    if provider_is_configured(alternative, options):
+        return alternative
+    return preferred
+
+
 async def generate_with_fallback(req, messages_by_provider, options):
     primary = route_provider(req.provider, req.content, options)
     secondary = "cloud" if primary == "local" else "local"
