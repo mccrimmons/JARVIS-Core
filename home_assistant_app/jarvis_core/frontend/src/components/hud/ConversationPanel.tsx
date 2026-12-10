@@ -27,6 +27,7 @@ export function ConversationPanel() {
 
   const lastSpokenId = useRef<string | null>([...messages].reverse().find((message) => message.role === 'assistant')?.id ?? null);
   const speechAudio = useRef<HTMLAudioElement | null>(null);
+  const speechAudioUrl = useRef<string | null>(null);
 
   useEffect(() => {
     if (!voice.micActive) return;
@@ -96,29 +97,92 @@ export function ConversationPanel() {
   }, [voice.micActive]);
 
   useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    const releaseAudio = (audio?: HTMLAudioElement, audioUrl?: string) => {
+      const currentAudio = audio ?? speechAudio.current;
+      const currentUrl = audioUrl ?? speechAudioUrl.current;
+
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.removeAttribute('src');
+        currentAudio.load();
+        if (speechAudio.current === currentAudio) speechAudio.current = null;
+      }
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+        if (speechAudioUrl.current === currentUrl) speechAudioUrl.current = null;
+      }
+    };
+
+    // Stop and release any previous reply before starting another one.
+    releaseAudio();
+
     const latest = [...messages].reverse().find((message) => message.role === 'assistant');
-    if (!latest) return;
-    if (latest.id === lastSpokenId.current) {
-      if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; }
-      return;
+    if (!latest || !voice.ttsEnabled || latest.id === lastSpokenId.current) {
+      return () => {
+        active = false;
+        controller.abort();
+      };
     }
-    lastSpokenId.current = latest.id;
-    if (!voice.ttsEnabled) { speechAudio.current?.pause(); speechAudio.current = null; return; }
 
     const url = new URL('./api/voice/speak', document.baseURI);
-    fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: latest.content }) })
-      .then((response) => response.ok ? response.blob() : response.json().then((body) => Promise.reject(new Error(body.detail || 'Speech output failed'))))
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: latest.content }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (response.ok) return response.blob();
+        const body = await response.text();
+        let detail = body;
+        try {
+          const parsed = JSON.parse(body) as { detail?: string };
+          detail = parsed.detail || body;
+        } catch {
+          // Keep the response text when the server does not return JSON.
+        }
+        throw new Error(detail || 'Speech output failed');
+      })
       .then((blob) => {
+        if (!active) return;
         const audioUrl = URL.createObjectURL(blob);
         const audio = new Audio(audioUrl);
         speechAudio.current = audio;
+        speechAudioUrl.current = audioUrl;
         setVoicePipelineState('speaking');
-        audio.onended = () => { URL.revokeObjectURL(audioUrl); speechAudio.current = null; setVoicePipelineState('idle'); };
-        return audio.play();
-      })
-      .catch((error) => { setVoicePipelineState('idle'); console.error('JARVIS speech output failed:', error); });
-  }, [messages.length, voice.ttsEnabled]);
 
+        const finishPlayback = () => {
+          releaseAudio(audio, audioUrl);
+          if (active) setVoicePipelineState('idle');
+        };
+        audio.onended = finishPlayback;
+        audio.onerror = finishPlayback;
+
+        void audio.play()
+          .then(() => {
+            if (active) lastSpokenId.current = latest.id;
+          })
+          .catch((error: unknown) => {
+            if (!active) return;
+            finishPlayback();
+            console.warn('JARVIS speech playback could not start:', error);
+          });
+      })
+      .catch((error: unknown) => {
+        if (!active || (error instanceof Error && error.name === 'AbortError')) return;
+        setVoicePipelineState('idle');
+        console.warn('JARVIS speech output failed:', error);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      releaseAudio();
+    };
+  }, [messages.length, voice.ttsEnabled]);
 
   useEffect(() => {
     if (feedRef.current) {
