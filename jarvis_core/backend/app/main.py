@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from .config import get_options
 from .providers import ollama_models, ollama_chat, openrouter_chat, ProviderError
-from .store import add_message, recent_messages, list_conversations, connect
+from .store import add_message, delete_message, recent_messages, list_conversations, connect
 from . import home_assistant as ha
 from . import assist_voice
 
@@ -68,6 +68,14 @@ def requires_ha_context(message):
         "turn on", "turn off",
     )
     return any(term in text for term in local_terms)
+
+
+def is_temperature_question(message):
+    text = message.lower()
+    return any(term in text for term in (
+        "temperature", "how warm", "how cold", "what's the temp",
+        "whats the temp", "current temp", "room temp",
+    ))
 
 
 def route_provider(requested, message, options):
@@ -129,7 +137,8 @@ async def process_chat(req):
     selected = route_provider(req.provider, req.content, options)
 
     # Store the user turn once and load the conversation across provider changes.
-    add_message(cid, "user", req.content, selected, str(uuid.uuid4()))
+    user_message_id = str(uuid.uuid4())
+    add_message(cid, "user", req.content, selected, user_message_id)
     history = recent_messages(cid, provider=selected, limit=history_limit)
 
     # Resolve guarded actions deterministically. Fetch live HA context only when
@@ -142,7 +151,9 @@ async def process_chat(req):
 
     if needs_ha_context:
         try:
-            entities_for_action = await ha.get_context()
+            entities_for_action = (await ha.get_temperature_context()
+                if selected == "local" and is_temperature_question(req.content) and not action_match
+                else await ha.get_context())
         except ha.HomeAssistantError as exc:
             context_error = str(exc)
             log.warning("Home Assistant context retrieval unavailable: %s", exc)
@@ -219,7 +230,9 @@ async def process_chat(req):
     }))
     await broadcast(event("timeline.log", {
         "domainId": "core", "title": "Request routed",
-        "detail": f"{selected.upper()} selected. Automatic fallback is enabled where the alternative is configured.",
+        "detail": (f"{selected.upper()} selected. HA context requests remain local-only."
+                   if selected == "local" and needs_ha_context else
+                   f"{selected.upper()} selected. Automatic fallback is enabled where configured."),
     }))
 
     try:
@@ -227,6 +240,7 @@ async def process_chat(req):
             req, messages_by_provider, options
         )
     except ProviderError as exc:
+        delete_message(user_message_id)
         await broadcast(event("timeline.log", {
             "domainId": "core", "title": "All configured providers failed", "detail": str(exc)
         }))
